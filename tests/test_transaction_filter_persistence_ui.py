@@ -13,8 +13,9 @@ class TransactionFilterPersistenceUiTests(unittest.TestCase):
         self.assertIn("restoreTransactionFilters(auth.user);", init_app)
         self.assertLess(
             init_app.index("restoreTransactionFilters(auth.user);"),
-            init_app.index("fetchTransactions(state.currentPage"),
+            init_app.index("ensureViewLoaded(initialView)"),
         )
+        self.assertIn("fetchTransactions(state.currentPage", app_js)
 
     def test_filters_are_user_scoped_saved_and_applied_to_controls(self):
         app_js = (ROOT / "app.js").read_text(encoding="utf-8")

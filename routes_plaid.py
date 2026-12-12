@@ -180,37 +180,26 @@ def find_pending_duplicate(cursor, tx_id, merchant, amount, direction, account_i
 
 def load_allocation_overrides(user_id=None):
     user_id = user_id or current_user_id()
+    conn = get_db()
     try:
-        with get_db() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS allocation_overrides (
-                    account_id TEXT PRIMARY KEY,
-                    cash_pct REAL DEFAULT 0,
-                    stock_pct REAL DEFAULT 0,
-                    bond_pct REAL DEFAULT 0,
-                    real_estate_pct REAL DEFAULT 0,
-                    unclassified_pct REAL DEFAULT 0,
-                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-                )
-                """
-            )
-            rows = conn.execute(
-                "SELECT account_id, cash_pct, stock_pct, bond_pct, real_estate_pct, unclassified_pct FROM allocation_overrides WHERE user_id = ?",
-                (user_id,)
-            ).fetchall()
-            if rows:
-                return {
-                    r['account_id']: {
-                        "Cash": r['cash_pct'],
-                        "Stock": r['stock_pct'],
-                        "Bond": r['bond_pct'],
-                        "Real Estate": r['real_estate_pct']
-                    }
-                    for r in rows
+        rows = conn.execute(
+            "SELECT account_id, cash_pct, stock_pct, bond_pct, real_estate_pct, unclassified_pct FROM allocation_overrides WHERE user_id = ?",
+            (user_id,)
+        ).fetchall()
+        if rows:
+            return {
+                r['account_id']: {
+                    "Cash": r['cash_pct'],
+                    "Stock": r['stock_pct'],
+                    "Bond": r['bond_pct'],
+                    "Real Estate": r['real_estate_pct']
                 }
+                for r in rows
+            }
     except Exception:
         pass
+    finally:
+        conn.close()
     return {}
 
 def save_allocation_overrides(data):

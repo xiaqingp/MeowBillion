@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from flask import Blueprint, request, jsonify
 
 from database import get_db
@@ -147,10 +148,13 @@ def save_analysis_rules_config_to_db(conn, data):
 def load_analysis_rules_config_from_db():
     conn = get_db()
     try:
-        ensure_app_config_table(conn)
         cursor = conn.cursor()
-        cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(ANALYSIS_RULES_CONFIG_KEY),))
-        row = cursor.fetchone()
+        try:
+            cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(ANALYSIS_RULES_CONFIG_KEY),))
+            row = cursor.fetchone()
+        except sqlite3.OperationalError:
+            ensure_app_config_table(conn)
+            row = None
         if row:
             return normalize_analysis_rules_config(json.loads(row['value']))
 
@@ -162,10 +166,13 @@ def load_analysis_rules_config_from_db():
 def load_categories_config_from_db(user_id=None):
     conn = get_db()
     try:
-        ensure_app_config_table(conn)
         cursor = conn.cursor()
-        cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(CATEGORY_CONFIG_KEY, user_id),))
-        row = cursor.fetchone()
+        try:
+            cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(CATEGORY_CONFIG_KEY, user_id),))
+            row = cursor.fetchone()
+        except sqlite3.OperationalError:
+            ensure_app_config_table(conn)
+            row = None
         if row:
             return normalize_categories_config(json.loads(row['value']))
 

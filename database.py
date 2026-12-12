@@ -2,6 +2,7 @@ import os
 import sqlite3
 import json
 import uuid
+from contextlib import closing
 from classifier import constrain_classification_to_config, constrain_category_to_config, infer_transaction_classification_from_history, predict_custom_type
 from transaction_dedup import ensure_plaid_transaction_aliases, reconcile_existing_cross_source_duplicates
 
@@ -210,15 +211,15 @@ def migrate_rental_contexts(conn):
 
 def get_db():
     conn = sqlite3.connect(DB_FILE, timeout=30.0)
-    try:
-        conn.execute("PRAGMA journal_mode=WAL;")
-    except sqlite3.OperationalError:
-        pass  # ignore if in read-only or constrained env
     conn.row_factory = sqlite3.Row
     return conn
 
 def init_db():
-    with get_db() as conn:
+    with closing(get_db()) as conn, conn:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+        except sqlite3.OperationalError:
+            pass  # ignore if in read-only or constrained env
         conn.execute('''
         CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
@@ -646,6 +647,7 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_direction ON transactions(direction)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_name)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions(user_id, date DESC, transaction_id DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_user_reviewed_date ON transactions(user_id, reviewed, date DESC, transaction_id DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_plaid_tokens_user ON plaid_tokens(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_balances_history_date ON account_balances_history(date DESC)")

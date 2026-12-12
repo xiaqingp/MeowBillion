@@ -240,6 +240,17 @@ def fetch_paginated_transactions(page=1, limit=100, query='', direction='all', c
     count_query = f"SELECT COUNT(*) FROM transactions t {where_sql}"
     cursor.execute(count_query, params)
     total_count = cursor.fetchone()[0]
+    total_pages = math.ceil(total_count / limit) if total_count > 0 else 1
+
+    if total_count == 0:
+        conn.close()
+        return {
+            "transactions": [],
+            "page": page,
+            "limit": limit,
+            "total_count": 0,
+            "total_pages": total_pages,
+        }
     
     # 2. Get paginated transactions
     offset = (page - 1) * limit

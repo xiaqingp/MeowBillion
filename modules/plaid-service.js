@@ -7,6 +7,36 @@ import {
 } from './api.js';
 import { formatCurrency } from './utils.js';
 
+const PLAID_LINK_SDK_URL = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
+let plaidSdkPromise = null;
+
+export function ensurePlaidLinkLoaded() {
+    if (window.Plaid) return Promise.resolve(window.Plaid);
+    if (!plaidSdkPromise) {
+        plaidSdkPromise = new Promise((resolve, reject) => {
+            const existing = document.querySelector(`script[src="${PLAID_LINK_SDK_URL}"]`);
+            if (existing) {
+                existing.addEventListener("load", () => resolve(window.Plaid), { once: true });
+                existing.addEventListener("error", () => reject(new Error("Failed to load Plaid Link SDK")), { once: true });
+                return;
+            }
+            const script = document.createElement("script");
+            script.src = PLAID_LINK_SDK_URL;
+            script.async = true;
+            script.onload = () => {
+                if (window.Plaid) resolve(window.Plaid);
+                else reject(new Error("Plaid Link SDK loaded without window.Plaid"));
+            };
+            script.onerror = () => {
+                plaidSdkPromise = null;
+                reject(new Error("Failed to load Plaid Link SDK"));
+            };
+            document.head.appendChild(script);
+        });
+    }
+    return plaidSdkPromise;
+}
+
 export async function loadAccounts() {
     try {
         const accounts = await fetchAccountsApi();
@@ -125,13 +155,16 @@ export async function handleDisconnect() {
 
 export async function linkNewBank() {
     try {
-        const data = await createLinkTokenApi();
+        const [data, PlaidSdk] = await Promise.all([
+            createLinkTokenApi(),
+            ensurePlaidLinkLoaded()
+        ]);
         if (data.error) {
             alert("Unable to create a Plaid Link token: " + data.error);
             return;
         }
 
-        const handler = Plaid.create({
+        const handler = PlaidSdk.create({
             token: data.link_token,
             onSuccess: async (public_token) => {
                 try {

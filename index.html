@@ -5,16 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MeowBillion</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20260713175300">
-    <!-- Google Fonts -->
+    <!-- Google Fonts (non-render-blocking) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@latest"></script>
-    <!-- Plaid Link SDK -->
-    <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
+    <!-- Lucide Icons (vendored locally) -->
+    <script defer src="vendor/lucide.min.js?v=20261212"></script>
     <!-- Chart.js -->
-    <script src="vendor/chart.umd.min.js?v=20260703212500"></script>
+    <script defer src="vendor/chart.umd.min.js?v=20260703212500"></script>
     <link rel="stylesheet" href="styles.css?v=202607142207">
 </head>
 <body>
@@ -644,6 +643,6 @@
     </div>
 
     <!-- Application Script -->
-    <script type="module" src="app.js?v=202607142207"></script>
+    <script type="module" src="app.js?v=20261212"></script>
 </body>
 </html>

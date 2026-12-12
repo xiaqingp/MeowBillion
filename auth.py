@@ -12,6 +12,7 @@ from database import get_db
 
 auth_bp = Blueprint("auth", __name__)
 MOBILE_SESSION_TTL_DAYS = 30
+MOBILE_LAST_USED_UPDATE_INTERVAL_SECONDS = 600
 
 
 def current_user_id():
@@ -54,23 +55,39 @@ def authenticate_mobile_token(authorization_header):
     if not token:
         return None
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    now = utc_now().isoformat()
-    with get_db() as conn:
+    now_dt = utc_now()
+    now = now_dt.isoformat()
+    conn = get_db()
+    try:
         row = conn.execute(
             """
-            SELECT id, user_id FROM mobile_session_tokens
+            SELECT id, user_id, last_used_at FROM mobile_session_tokens
             WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
             """,
             (token_hash, now),
         ).fetchone()
         if not row:
             return None
-        conn.execute(
-            "UPDATE mobile_session_tokens SET last_used_at = ? WHERE id = ?",
-            (now, row["id"]),
-        )
-        conn.commit()
-    return {"session_id": row["id"], "user_id": row["user_id"]}
+        should_update_last_used = True
+        last_used_raw = row["last_used_at"]
+        if last_used_raw:
+            try:
+                last_used_dt = datetime.fromisoformat(last_used_raw)
+                if last_used_dt.tzinfo is None:
+                    last_used_dt = last_used_dt.replace(tzinfo=timezone.utc)
+                if (now_dt - last_used_dt).total_seconds() < MOBILE_LAST_USED_UPDATE_INTERVAL_SECONDS:
+                    should_update_last_used = False
+            except ValueError:
+                should_update_last_used = True
+        if should_update_last_used:
+            conn.execute(
+                "UPDATE mobile_session_tokens SET last_used_at = ? WHERE id = ?",
+                (now, row["id"]),
+            )
+            conn.commit()
+        return {"session_id": row["id"], "user_id": row["user_id"]}
+    finally:
+        conn.close()
 
 
 def login_required(fn):

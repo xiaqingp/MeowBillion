@@ -47,6 +47,7 @@ import {
     syncPlaidTransactions, 
     handleDisconnect, 
     linkNewBank,
+    ensurePlaidLinkLoaded,
     renderAccountsList
 } from './modules/plaid-service.js';
 import { 
@@ -104,6 +105,16 @@ const CHART_COLORS = Object.freeze({
 });
 
 let transactionFilterStorageKey = "";
+let activeViewName = "dashboard";
+const loadedViews = new Set();
+const viewLoadPromises = new Map();
+let categoriesConfigLoaded = false;
+let categoriesConfigPromise = null;
+let contextMetadataLoaded = false;
+let contextMetadataPromise = null;
+let monthlyAnalysisCache = null;
+let monthlyAnalysisPromise = null;
+let transactionFiltersAppliedOnce = false;
 
 // DOM READY Check
 if (document.readyState === "loading") {
@@ -163,25 +174,83 @@ function normalizeCategoryConfig(config) {
     return normalized;
 }
 
-async function initApp() {
-    const tStart = performance.now();
-    lucide.createIcons();
-
-    const auth = await fetchAuthStatusApi();
-    if (!auth.authenticated) {
-        showAuthScreen(auth);
-        return;
+async function ensureCategoriesConfigLoaded(force = false) {
+    if (force) {
+        categoriesConfigLoaded = false;
+        categoriesConfigPromise = null;
     }
-    showApp(auth.user);
-    restoreTransactionFilters(auth.user);
+    if (categoriesConfigLoaded) return state.categoriesConfig;
+    if (!categoriesConfigPromise) {
+        categoriesConfigPromise = safeFetch(fetchCategoriesConfig(), { categories: [], rules: {} })
+            .then(config => {
+                state.categoriesConfig = normalizeCategoryConfig(config);
+                categoriesConfigLoaded = true;
+                return state.categoriesConfig;
+            })
+            .finally(() => {
+                categoriesConfigPromise = null;
+            });
+    }
+    return await categoriesConfigPromise;
+}
 
-    // 1. Setup static UI events and elements early so page is instantly responsive
-    setupRouting();
-    setupFilters();
-    setupSpendingDrilldown();
-    setupSidebarCollapser();
+async function ensureContextMetadataLoaded(force = false) {
+    if (force) {
+        contextMetadataLoaded = false;
+        contextMetadataPromise = null;
+    }
+    if (contextMetadataLoaded) {
+        return { trips: state.trips, rentalProperties: state.rentalProperties };
+    }
+    if (!contextMetadataPromise) {
+        contextMetadataPromise = Promise.all([
+            safeFetch(fetchTripsApi(), []),
+            safeFetch(fetchRentalPropertiesApi(), [])
+        ])
+            .then(([trips, rentalProperties]) => {
+                state.trips = trips || [];
+                state.rentalProperties = rentalProperties || [];
+                contextMetadataLoaded = true;
+                return { trips: state.trips, rentalProperties: state.rentalProperties };
+            })
+            .finally(() => {
+                contextMetadataPromise = null;
+            });
+    }
+    return await contextMetadataPromise;
+}
 
-    // Show initial loading spinner in table
+async function fetchMonthlyAnalysisCached(force = false) {
+    if (force) {
+        monthlyAnalysisCache = null;
+        monthlyAnalysisPromise = null;
+    }
+    if (monthlyAnalysisCache) return monthlyAnalysisCache;
+    if (!monthlyAnalysisPromise) {
+        monthlyAnalysisPromise = fetchMonthlyAnalysisApi()
+            .then(payload => {
+                monthlyAnalysisCache = payload || {};
+                return monthlyAnalysisCache;
+            })
+            .finally(() => {
+                monthlyAnalysisPromise = null;
+            });
+    }
+    return await monthlyAnalysisPromise;
+}
+
+async function ensureTransactionsFiltersReady() {
+    await Promise.all([
+        ensureCategoriesConfigLoaded().then(() => updateCategoryFilterOptions()),
+        updateTransactionFilterOptions()
+    ]);
+    if (!transactionFiltersAppliedOnce) {
+        applyTransactionFiltersToControls();
+        transactionFiltersAppliedOnce = true;
+    }
+}
+
+async function loadTransactionsView(options = {}) {
     const tbody = document.getElementById("tx-tbody");
     if (tbody) {
         tbody.innerHTML = `
@@ -195,57 +264,151 @@ async function initApp() {
         lucide.createIcons();
     }
 
-    try {
-        // 2. Fetch all configuration and transactions data in parallel to avoid sequential round-trips
-        const [config, txData, accounts, plaidStatus, connections, trips, rentalProperties] = await Promise.all([
-            safeFetch(fetchCategoriesConfig(), { categories: [], rules: {} }),
-            safeFetch(fetchTransactions(state.currentPage, state.limit, state.currentFilters), { transactions: [], total_pages: 1, page: 1, total_count: 0 }),
-            safeFetch(fetchAccountsApi(), []),
-            safeFetch(fetchCredentialsStatus(), { has_credentials: false, env: 'N/A', last_sync_time: 'N/A' }),
-            safeFetch(fetchConnectionsApi(), []),
-            safeFetch(fetchTripsApi(), []),
-            safeFetch(fetchRentalPropertiesApi(), [])
-        ]);
-
-        // 3. Save loaded states
-        state.categoriesConfig = normalizeCategoryConfig(config);
+    if (options.transactionsOnly) {
+        const txData = await safeFetch(
+            fetchTransactions(state.currentPage, state.limit, state.currentFilters),
+            { transactions: [], total_pages: 1, page: 1, total_count: 0 }
+        );
         state.transactions = txData.transactions || [];
         state.totalPages = txData.total_pages || 1;
         state.currentPage = txData.page || 1;
         state.totalCount = txData.total_count || 0;
-        state.accounts = accounts || [];
-        state.trips = trips || [];
-        state.rentalProperties = rentalProperties || [];
-
-        // 4. Update dropdown filter categories
-        await updateCategoryFilterOptions();
-        await updateTransactionFilterOptions();
-        applyTransactionFiltersToControls();
-
-        // 5. Render dashboard and tables
-        renderDashboard();
-        initializeNetWorthRangeControl();
-        initializeResponsiveChartResizing();
-        renderBalanceTrendChart();
-        renderAssetAllocationChart();
-        renderInstitutionAllocationDetails();
-        renderMonthlyAnalysis();
-        renderTripManager();
-        renderRentalManager();
-        await renderRentalRuleManager();
-        renderTravelAnalysis();
-        renderRentalAnalysis();
         renderTransactionsList();
-        renderAccountsList(state.accounts);
-        renderPlaidConnections(state.accounts, connections);
-        renderCategoryConfigView();
-        enableResizableColumns();
+        return;
+    }
 
-        // 6. Bind Plaid configuration elements using pre-fetched status
-        await checkPlaidConfiguration(plaidStatus);
+    const [txData] = await Promise.all([
+        safeFetch(
+            fetchTransactions(state.currentPage, state.limit, state.currentFilters),
+            { transactions: [], total_pages: 1, page: 1, total_count: 0 }
+        ),
+        ensureTransactionsFiltersReady(),
+        ensureContextMetadataLoaded(Boolean(options.refreshMetadata))
+    ]);
+
+    state.transactions = txData.transactions || [];
+    state.totalPages = txData.total_pages || 1;
+    state.currentPage = txData.page || 1;
+    state.totalCount = txData.total_count || 0;
+    renderTransactionsList();
+    enableResizableColumns();
+}
+
+async function loadViewData(viewName, options = {}) {
+    const force = Boolean(options.force);
+    switch (viewName) {
+        case "dashboard": {
+            const refreshOverview = Boolean(options.refreshOverview || force);
+            initializeNetWorthRangeControl();
+            initializeResponsiveChartResizing();
+            const [allocationPayload, , monthlyData, reimbursementData] = await Promise.all([
+                safeFetch(fetchAllocationAccountsCached(refreshOverview), null),
+                safeFetch(fetchAllocationHistoryCached(refreshOverview), []),
+                safeFetch(fetchMonthlyAnalysisCached(refreshOverview), null),
+                safeFetch(fetchReimbursementSummaryApi(), null)
+            ]);
+            await Promise.all([
+                renderDashboard({ allocationPayload, monthlyData, reimbursementData }),
+                renderBalanceTrendChart(),
+                renderAssetAllocationChart(),
+                renderInstitutionAllocationDetails()
+            ]);
+            break;
+        }
+        case "monthly-analysis": {
+            await renderMonthlyAnalysis(force);
+            break;
+        }
+        case "transactions": {
+            await loadTransactionsView(options);
+            break;
+        }
+        case "travel-analysis": {
+            await Promise.all([
+                ensureContextMetadataLoaded(force),
+                renderTravelAnalysis()
+            ]);
+            renderTripManager();
+            break;
+        }
+        case "rental-analysis": {
+            await Promise.all([
+                ensureContextMetadataLoaded(force),
+                renderRentalAnalysis()
+            ]);
+            renderRentalManager();
+            await renderRentalRuleManager();
+            break;
+        }
+        case "category-config": {
+            await ensureCategoriesConfigLoaded(force);
+            renderCategoryConfigView();
+            break;
+        }
+        case "settings": {
+            const [accounts, plaidStatus, connections] = await Promise.all([
+                safeFetch(fetchAccountsApi(), []),
+                safeFetch(fetchCredentialsStatus(), { has_credentials: false, env: 'N/A', last_sync_time: 'N/A' }),
+                safeFetch(fetchConnectionsApi(), [])
+            ]);
+            state.accounts = accounts || [];
+            renderAccountsList(state.accounts);
+            renderPlaidConnections(state.accounts, connections);
+            await checkPlaidConfiguration(plaidStatus);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+async function ensureViewLoaded(viewName, options = {}) {
+    const view = viewName || "dashboard";
+    const force = Boolean(options.force || options.transactionsOnly);
+    if (!force && loadedViews.has(view)) return;
+    if (!force && viewLoadPromises.has(view)) {
+        return await viewLoadPromises.get(view);
+    }
+    const promise = loadViewData(view, options)
+        .then(() => {
+            loadedViews.add(view);
+        })
+        .catch(err => {
+            console.error(`Error loading view ${view}:`, err);
+        })
+        .finally(() => {
+            if (viewLoadPromises.get(view) === promise) {
+                viewLoadPromises.delete(view);
+            }
+        });
+    viewLoadPromises.set(view, promise);
+    return await promise;
+}
+
+async function initApp() {
+    const tStart = performance.now();
+    lucide.createIcons();
+
+    const auth = await fetchAuthStatusApi();
+    if (!auth.authenticated) {
+        showAuthScreen(auth);
+        return;
+    }
+    showApp(auth.user);
+    restoreTransactionFilters(auth.user);
+
+    // 1. Setup static UI events and elements early so page is instantly responsive
+    setupFilters();
+    setupSpendingDrilldown();
+    setupSidebarCollapser();
+    const initialView = setupRouting({ loadInitial: false });
+
+    try {
+        // 2. Load only the currently active view; other tabs lazy-load on first visit
+        await ensureViewLoaded(initialView);
 
         const duration = performance.now() - tStart;
-        console.log(`[Performance] initApp completed in ${duration.toFixed(1)}ms`);
+        console.log(`[Performance] initApp (${initialView}) completed in ${duration.toFixed(1)}ms`);
         const badge = document.getElementById("load-time-badge");
         if (badge) {
             badge.textContent = `(Loaded in ${duration.toFixed(0)}ms)`;
@@ -346,59 +509,25 @@ export async function loadData(options = {}) {
         allocationAccountsPromise = null;
         clearNetWorthDriverCache();
     }
-    const tbody = document.getElementById("tx-tbody");
-    if (tbody) {
-        tbody.innerHTML = `
-            <tr>
-                <td colspan="10" style="text-align:center; padding: 48px; color: var(--text-muted);">
-                    <i data-lucide="loader-2" class="spin" style="width:24px; height:24px; margin-bottom:8px; display:inline-block;"></i>
-                    <div>Loading transactions...</div>
-                </td>
-            </tr>
-        `;
-        lucide.createIcons();
+    if (!options.transactionsOnly) {
+        loadedViews.clear();
+        monthlyAnalysisCache = null;
+        monthlyAnalysisPromise = null;
+        if (options.refreshOverview) {
+            transactionFilterOptionsLoaded = false;
+            contextMetadataLoaded = false;
+        }
     }
-    
+
     try {
-        // Fetch paginated transactions, accounts, Plaid status, and active connections concurrently
-        const [txData, accounts, plaidStatus, connections, trips, rentalProperties] = await Promise.all([
-            safeFetch(fetchTransactions(state.currentPage, state.limit, state.currentFilters), { transactions: [], total_pages: 1, page: 1, total_count: 0 }),
-            safeFetch(fetchAccountsApi(), []),
-            safeFetch(fetchCredentialsStatus(), { has_credentials: false, env: 'N/A', last_sync_time: 'N/A' }),
-            safeFetch(fetchConnectionsApi(), []),
-            safeFetch(fetchTripsApi(), []),
-            safeFetch(fetchRentalPropertiesApi(), [])
-        ]);
-        
-        state.transactions = txData.transactions || [];
-        state.totalPages = txData.total_pages || 1;
-        state.currentPage = txData.page || 1;
-        state.totalCount = txData.total_count || 0;
-        state.accounts = accounts;
-        state.trips = trips || [];
-        state.rentalProperties = rentalProperties || [];
-        
-        renderDashboard();
-        initializeNetWorthRangeControl();
-        renderBalanceTrendChart();
-        renderAssetAllocationChart();
-        renderInstitutionAllocationDetails();
-        renderMonthlyAnalysis();
-        renderTripManager();
-        renderRentalManager();
-        await renderRentalRuleManager();
-        renderTravelAnalysis();
-        renderRentalAnalysis();
-        renderTransactionsList();
-        renderAccountsList(accounts);
-        renderPlaidConnections(accounts, connections);
-        renderCategoryConfigView();
-        enableResizableColumns();
-        
-        await checkPlaidConfiguration(plaidStatus);
+        await ensureViewLoaded(activeViewName, {
+            force: true,
+            refreshOverview: Boolean(options.refreshOverview),
+            transactionsOnly: Boolean(options.transactionsOnly)
+        });
 
         const duration = performance.now() - tStart;
-        console.log(`[Performance] loadData completed in ${duration.toFixed(1)}ms`);
+        console.log(`[Performance] loadData (${activeViewName}) completed in ${duration.toFixed(1)}ms`);
         const badge = document.getElementById("load-time-badge");
         if (badge) {
             badge.textContent = `(Loaded in ${duration.toFixed(0)}ms)`;
@@ -412,7 +541,7 @@ export async function loadData(options = {}) {
     }
 }
 
-function setupRouting() {
+function setupRouting(options = {}) {
     const navBtns = document.querySelectorAll(".nav-btn");
     navBtns.forEach(btn => {
         btn.addEventListener("click", (e) => {
@@ -429,12 +558,14 @@ function setupRouting() {
 
     // Handle initial route
     const initialView = window.location.hash.substring(1) || "dashboard";
-    switchView(initialView);
+    switchView(initialView, { skipLoad: options.loadInitial === false });
+    return initialView;
 }
 
-function switchView(viewName) {
+function switchView(viewName, options = {}) {
+    activeViewName = viewName || "dashboard";
     document.querySelectorAll(".sidebar .nav-btn").forEach(btn => {
-        if (btn.getAttribute("data-view") === viewName) {
+        if (btn.getAttribute("data-view") === activeViewName) {
             btn.classList.add("active");
         } else {
             btn.classList.remove("active");
@@ -442,7 +573,7 @@ function switchView(viewName) {
     });
 
     document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
-    const activeView = document.getElementById(`view-${viewName}`);
+    const activeView = document.getElementById(`view-${activeViewName}`);
     if (activeView) activeView.classList.add("active");
 
     const headers = {
@@ -455,13 +586,13 @@ function switchView(viewName) {
         "category-config": { t: "Categories", d: "Manage transaction categories, subcategories, and mapping rules." }
     };
 
-    if (headers[viewName]) {
-        document.getElementById("view-title").textContent = headers[viewName].t;
-        document.getElementById("view-description").textContent = headers[viewName].d;
+    if (headers[activeViewName]) {
+        document.getElementById("view-title").textContent = headers[activeViewName].t;
+        document.getElementById("view-description").textContent = headers[activeViewName].d;
     }
-    
-    if (viewName === "category-config") {
-        renderCategoryConfigView();
+
+    if (!options.skipLoad) {
+        ensureViewLoaded(activeViewName);
     }
 }
 
@@ -572,12 +703,29 @@ async function checkPlaidConfiguration(preFetchedStatus = null) {
     }
 }
 
-async function renderDashboard() {
+async function renderDashboard(prefetched = {}) {
     const cashBalEl = document.getElementById("dash-cash-balance");
+    const monthIncEl = document.getElementById("dash-month-income");
+    const monthExpEl = document.getElementById("dash-month-expense");
+    const reimbursementEl = document.getElementById("dash-reimbursement");
+
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = String(now.getMonth() + 1).padStart(2, '0');
+    const monthPrefix = `${currentYear}-${currentMonth}`;
+
+    const [allocationRes, monthlyRes, reimbursementRes] = await Promise.allSettled([
+        prefetched.allocationPayload !== undefined ? Promise.resolve(prefetched.allocationPayload) : fetchAllocationAccountsCached(),
+        prefetched.monthlyData !== undefined ? Promise.resolve(prefetched.monthlyData) : fetchMonthlyAnalysisCached(),
+        prefetched.reimbursementData !== undefined ? Promise.resolve(prefetched.reimbursementData) : fetchReimbursementSummaryApi()
+    ]);
+
     if (cashBalEl) {
         try {
-            const allocationPayload = await fetchAllocationAccountsCached();
-            const netWorth = Number(allocationPayload?.net_worth);
+            if (allocationRes.status !== "fulfilled" || !allocationRes.value) {
+                throw allocationRes.reason || new Error("Current Net Worth is unavailable");
+            }
+            const netWorth = Number(allocationRes.value?.net_worth);
             if (!Number.isFinite(netWorth)) throw new Error("Current Net Worth is unavailable");
             cashBalEl.textContent = formatCurrency(netWorth);
         } catch (err) {
@@ -586,17 +734,11 @@ async function renderDashboard() {
         }
     }
 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = String(now.getMonth() + 1).padStart(2, '0');
-    const monthPrefix = `${currentYear}-${currentMonth}`;
-
-    const monthIncEl = document.getElementById("dash-month-income");
-    const monthExpEl = document.getElementById("dash-month-expense");
-    const reimbursementEl = document.getElementById("dash-reimbursement");
     try {
-        const data = await fetchMonthlyAnalysisApi();
-        const currentMonthRow = (data.months || []).find(row => row.month === monthPrefix);
+        if (monthlyRes.status !== "fulfilled" || !monthlyRes.value) {
+            throw monthlyRes.reason || new Error("Monthly totals unavailable");
+        }
+        const currentMonthRow = (monthlyRes.value.months || []).find(row => row.month === monthPrefix);
         if (monthIncEl) monthIncEl.textContent = formatCurrency(currentMonthRow?.income || 0);
         if (monthExpEl) monthExpEl.textContent = formatCurrency(currentMonthRow?.expense || 0);
     } catch (err) {
@@ -604,9 +746,12 @@ async function renderDashboard() {
         if (monthIncEl) monthIncEl.textContent = formatCurrency(0);
         if (monthExpEl) monthExpEl.textContent = formatCurrency(0);
     }
+
     try {
-        const data = await fetchReimbursementSummaryApi();
-        if (reimbursementEl) reimbursementEl.textContent = formatCurrency(data.to_be_reimbursed || 0);
+        if (reimbursementRes.status !== "fulfilled" || !reimbursementRes.value) {
+            throw reimbursementRes.reason || new Error("Reimbursement total unavailable");
+        }
+        if (reimbursementEl) reimbursementEl.textContent = formatCurrency(reimbursementRes.value.to_be_reimbursed || 0);
     } catch (err) {
         console.warn("Unable to load reimbursement total:", err);
         if (reimbursementEl) reimbursementEl.textContent = "—";
@@ -700,18 +845,21 @@ export async function reconnectItem(itemId) {
 
 export async function repairConnection(itemId) {
     try {
-        const res = await fetch("/api/create_link_token", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ item_id: itemId })
-        });
+        const [res, PlaidSdk] = await Promise.all([
+            fetch("/api/create_link_token", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ item_id: itemId })
+            }),
+            ensurePlaidLinkLoaded()
+        ]);
         const data = await res.json();
         if (data.error) {
             alert("Unable to create an update-mode Link token: " + data.error);
             return;
         }
         
-        const handler = Plaid.create({
+        const handler = PlaidSdk.create({
             token: data.link_token,
             onSuccess: async () => {
                 alert("Connection repaired. Syncing latest data...");
@@ -777,14 +925,17 @@ export async function replaceItemWithNewLink(oldItemId, bankName) {
     }
 
     try {
-        const tokenRes = await fetch("/api/create_link_token", { method: "POST" });
+        const [tokenRes, PlaidSdk] = await Promise.all([
+            fetch("/api/create_link_token", { method: "POST" }),
+            ensurePlaidLinkLoaded()
+        ]);
         const tokenData = await tokenRes.json();
         if (tokenData.error) {
             alert("Unable to create a replacement Link token: " + tokenData.error);
             return;
         }
 
-        const handler = Plaid.create({
+        const handler = PlaidSdk.create({
             token: tokenData.link_token,
             onSuccess: async (public_token, metadata) => {
                 try {
@@ -1563,7 +1714,14 @@ export async function renderBalanceTrendChart() {
             if (netWorthChartInstance) netWorthChartInstance.destroy();
             netWorthChartInstance = buildTrendChart(netWorthCanvas, makeDatasets(netWorthConfig), true);
             const latestDate = historyData.at(-1)?.date;
-            if (latestDate) fetchNetWorthDriverCached(latestDate);
+            if (latestDate) {
+                const prefetch = () => fetchNetWorthDriverCached(latestDate);
+                if (typeof window.requestIdleCallback === "function") {
+                    window.requestIdleCallback(prefetch, { timeout: 2500 });
+                } else {
+                    setTimeout(prefetch, 1200);
+                }
+            }
         }
         if (allocationCanvas) {
             if (allocationTrendChartInstance) allocationTrendChartInstance.destroy();
@@ -1770,7 +1928,7 @@ export async function renderAssetAllocationChart() {
     }
 }
 
-export async function renderMonthlyAnalysis() {
+export async function renderMonthlyAnalysis(force = false) {
     const canvas = document.getElementById("monthlyAnalysisChart");
     const yearlyCanvas = document.getElementById("yearlyAnalysisChart");
     const tbody = document.getElementById("monthly-analysis-tbody");
@@ -1778,7 +1936,7 @@ export async function renderMonthlyAnalysis() {
 
     try {
         bindMonthlyCashFlowRangeControl();
-        const data = await fetchMonthlyAnalysisApi();
+        const data = await fetchMonthlyAnalysisCached(force);
         const months = data.months || [];
         const monthlyChartRows = filterMonthlyRowsByRange(months, monthlyCashFlowRange);
         const yearly = data.yearly || [];
@@ -2817,7 +2975,7 @@ export function triggerFilterUpdate() {
     state.currentFilters.amount = amountInput ? amountInput.value.trim() : "";
     persistTransactionFilters();
     state.currentPage = 1;
-    loadData();
+    loadData({ transactionsOnly: true });
 }
 
 function restoreTransactionFilters(user) {
@@ -3017,7 +3175,7 @@ function setupFilters() {
         firstBtn.onclick = () => {
             if (state.currentPage > 1) {
                 state.currentPage = 1;
-                loadData();
+                loadData({ transactionsOnly: true });
             }
         };
     }
@@ -3026,7 +3184,7 @@ function setupFilters() {
         prevBtn.onclick = () => {
             if (state.currentPage > 1) {
                 state.currentPage--;
-                loadData();
+                loadData({ transactionsOnly: true });
             }
         };
     }
@@ -3035,7 +3193,7 @@ function setupFilters() {
         nextBtn.onclick = () => {
             if (state.currentPage < state.totalPages) {
                 state.currentPage++;
-                loadData();
+                loadData({ transactionsOnly: true });
             }
         };
     }
@@ -3044,7 +3202,7 @@ function setupFilters() {
         lastBtn.onclick = () => {
             if (state.currentPage < state.totalPages) {
                 state.currentPage = state.totalPages;
-                loadData();
+                loadData({ transactionsOnly: true });
             }
         };
     }
@@ -3079,7 +3237,11 @@ function setupSpendingDrilldown() {
     });
 }
 
-function drillDownToTransactions(period, category, subcategory = "") {
+async function drillDownToTransactions(period, category, subcategory = "") {
+    await Promise.all([
+        ensureTransactionsFiltersReady(),
+        ensureContextMetadataLoaded()
+    ]);
     const monthInput = document.getElementById("tx-month-filter");
     const startDateInput = document.getElementById("tx-start-date");
     const endDateInput = document.getElementById("tx-end-date");
@@ -3104,8 +3266,11 @@ function drillDownToTransactions(period, category, subcategory = "") {
         .filter(value => value !== "pending");
     setMultiselectValues("filter-reviewed-container", postedStatuses);
 
-    if (window.location.hash !== "#transactions") window.location.hash = "transactions";
-    else switchView("transactions");
+    loadedViews.add("transactions");
+    if (window.location.hash !== "#transactions") {
+        window.location.hash = "transactions";
+    }
+    switchView("transactions", { skipLoad: true });
     triggerFilterUpdate();
 }
 

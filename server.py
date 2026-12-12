@@ -1,8 +1,10 @@
+import gzip
 import os
 import re
 import sqlite3
 from flask import Flask, g, request, jsonify, send_from_directory
 from dotenv import load_dotenv
+from werkzeug.serving import WSGIRequestHandler
 
 from database import init_db
 from routes_plaid import plaid_bp
@@ -50,6 +52,49 @@ def require_login_for_api():
     if not current_user_id():
         return jsonify({"error": "Authentication required"}), 401
     return None
+
+COMPRESSIBLE_MIMETYPES = frozenset({
+    "application/json",
+    "text/html",
+    "text/css",
+    "application/javascript",
+    "text/javascript",
+    "image/svg+xml",
+})
+GZIP_MIN_BYTES = 512
+STATIC_CACHE_EXTENSIONS = (".js", ".css", ".svg", ".png", ".ico", ".woff2")
+
+
+@app.after_request
+def optimize_http_response(response):
+    path = request.path or ""
+    if not path.startswith("/api/"):
+        if path in ("/", "/index.html"):
+            response.headers["Cache-Control"] = "no-cache"
+        elif path.endswith(STATIC_CACHE_EXTENSIONS):
+            if request.args.get("v") or path.startswith("/vendor/"):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=300"
+
+    if (
+        200 <= response.status_code < 300
+        and "Content-Encoding" not in response.headers
+        and "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        and response.mimetype in COMPRESSIBLE_MIMETYPES
+    ):
+        response.direct_passthrough = False
+        body = response.get_data()
+        if len(body) >= GZIP_MIN_BYTES:
+            compressed = gzip.compress(body, compresslevel=6)
+            if len(compressed) < len(body):
+                response.close()
+                response.set_data(compressed)
+                response.headers["Content-Encoding"] = "gzip"
+                response.headers["Content-Length"] = str(len(compressed))
+                response.vary.add("Accept-Encoding")
+    return response
+
 
 @app.route('/')
 def index():
@@ -209,4 +254,6 @@ if __name__ == '__main__':
     print(f" * MeowBillion listening on: http://{display_host}:{port}")
     if host == '0.0.0.0':
         print(f" * Tailscale/LAN access: http://<your-tailscale-ip>:{port}")
-    app.run(host=host, port=port, debug=True, use_reloader=False)
+    WSGIRequestHandler.protocol_version = "HTTP/1.1"
+    debug_mode = os.environ.get('FLASK_DEBUG', '').strip().lower() in ('1', 'true', 'yes')
+    app.run(host=host, port=port, debug=debug_mode, use_reloader=False, threaded=True)
