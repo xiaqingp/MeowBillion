@@ -93,6 +93,7 @@ class ObservabilityAndBaselineTests(unittest.TestCase):
             "attempt=2",
         ):
             self.assertIn(field, log_line)
+        self.assertNotIn("sql_n=0 ", log_line)
 
         # Must never log sensitive data (tokens, merchants, amounts, emails, query strings)
         for sensitive in (

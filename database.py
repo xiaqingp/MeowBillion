@@ -235,6 +235,12 @@ class _InstrumentedConnection(sqlite3.Connection):
     def cursor(self, factory=_InstrumentedCursor):
         return super().cursor(factory)
 
+    def execute(self, sql, parameters=()):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, seq_of_parameters):
+        return self.cursor().executemany(sql, seq_of_parameters)
+
 
 def get_db():
     perf.record_db_connection()
