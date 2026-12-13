@@ -3219,9 +3219,24 @@ select:focus-visible, input:focus-visible, button:focus-visible {
     }
 
     .net-worth-driver-tooltip {
-        max-width: calc(100vw - 24px) !important;
+        position: fixed !important;
         left: 12px !important;
-        right: 12px;
+        right: 12px !important;
+        top: auto !important;
+        bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
+        width: auto !important;
+        max-width: none !important;
+        max-height: 46dvh;
+        overflow-y: auto;
+        z-index: 55;
+        pointer-events: auto;
+        border-radius: 14px;
+        padding: 14px;
+        box-shadow: 0 -6px 28px rgba(23, 38, 45, 0.18);
+    }
+
+    .net-worth-driver-tooltip[aria-hidden="true"] {
+        pointer-events: none;
     }
 
     .allocation-table-wrap {
