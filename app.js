@@ -1,4 +1,4 @@
-﻿import { state } from './modules/state.js';
+﻿import { state } from './modules/state.js?v=20261212b';
 import {
     fetchCredentialsStatus, 
     fetchTransactions, 
@@ -17,6 +17,7 @@ import {
     saveAllocationOverrideApi,
     fetchTransactionFilterOptionsApi,
     fetchMonthlyAnalysisApi,
+    fetchMonthlyAnalysisSummaryApi,
     fetchReimbursementSummaryApi,
     fetchTravelAnalysisApi,
     fetchRentalAnalysisApi,
@@ -41,7 +42,7 @@ import {
     updateRentalPropertyRuleApi,
     deleteRentalPropertyRuleApi,
     applyRentalPropertyRulesApi
-} from './modules/api.js';
+} from './modules/api.js?v=20261212b';
 import { 
     loadAccounts, 
     syncPlaidTransactions, 
@@ -49,7 +50,7 @@ import {
     linkNewBank,
     ensurePlaidLinkLoaded,
     renderAccountsList
-} from './modules/plaid-service.js';
+} from './modules/plaid-service.js?v=20261212b';
 import { 
     renderCategoryConfigView, 
     addNewCategory, 
@@ -58,12 +59,12 @@ import {
     addNewSubcategory, 
     deleteSubcategory, 
     saveCategoriesConfig 
-} from './modules/config-view.js';
+} from './modules/config-view.js?v=20261212b';
 import { 
     loadMergeCandidates, 
     executeManualMerge, 
     executePreciseMerge 
-} from './modules/merge-service.js';
+} from './modules/merge-service.js?v=20261212b';
 import { 
     applyQuickTemplate, 
     toggleCreatePanel, 
@@ -71,7 +72,7 @@ import {
     updateCreateSplitPreview, 
     submitCreateManual, 
     onCreateCategoryChange 
-} from './modules/creator-panel.js';
+} from './modules/creator-panel.js?v=20261212b';
 import { 
     renderTransactionsList, 
     updateSplitPreview, 
@@ -80,7 +81,7 @@ import {
     deleteTransaction, 
     onRowCategoryChange,
     onAssignmentChange
-} from './modules/transaction-renderer.js';
+} from './modules/transaction-renderer.js?v=20261212b';
 import { 
     formatCurrency, 
     enableResizableColumns,
@@ -89,7 +90,7 @@ import {
     populateStatusMultiselectOptions,
     getMultiselectValues,
     setMultiselectValues
-} from './modules/utils.js';
+} from './modules/utils.js?v=20261212b';
 
 const CHART_COLORS = Object.freeze({
     brand: "#078F8B",
@@ -301,10 +302,17 @@ async function loadViewData(viewName, options = {}) {
             const refreshOverview = Boolean(options.refreshOverview || force);
             initializeNetWorthRangeControl();
             initializeResponsiveChartResizing();
+            const now = new Date();
+            const monthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
             const [allocationPayload, , monthlyData, reimbursementData] = await Promise.all([
                 safeFetch(fetchAllocationAccountsCached(refreshOverview), null),
                 safeFetch(fetchAllocationHistoryCached(refreshOverview), []),
-                safeFetch(fetchMonthlyAnalysisCached(refreshOverview), null),
+                safeFetch(
+                    monthlyAnalysisCache && !refreshOverview
+                        ? Promise.resolve(monthlyAnalysisCache)
+                        : fetchMonthlyAnalysisSummaryApi(monthPrefix),
+                    null
+                ),
                 safeFetch(fetchReimbursementSummaryApi(), null)
             ]);
             await Promise.all([

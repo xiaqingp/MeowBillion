@@ -214,6 +214,16 @@ def get_db():
     conn.row_factory = sqlite3.Row
     return conn
 
+def checkpoint_wal():
+    conn = get_db()
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        conn.close()
+
+
 def init_db():
     with closing(get_db()) as conn, conn:
         try:
@@ -648,6 +658,7 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_name)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions(user_id, date DESC, transaction_id DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_user_reviewed_date ON transactions(user_id, reviewed, date DESC, transaction_id DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_user_reimbursement ON transactions(user_id) WHERE COALESCE(is_reimbursement, 0) = 1")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_plaid_tokens_user ON plaid_tokens(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_balances_history_date ON account_balances_history(date DESC)")
@@ -688,6 +699,7 @@ def init_db():
                 )
 
         conn.commit()
+    checkpoint_wal()
 
 def detect_and_apply_transfer_type(cursor, tx_id, date, amount, direction, account_name, user_id=None):
     """

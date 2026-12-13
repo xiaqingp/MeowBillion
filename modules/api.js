@@ -91,6 +91,14 @@ export async function fetchMonthlyAnalysisApi() {
     return await res.json();
 }
 
+export async function fetchMonthlyAnalysisSummaryApi(monthPrefix = "") {
+    const params = new URLSearchParams({ current_month_only: "1" });
+    if (monthPrefix) params.set("month", monthPrefix);
+    const res = await fetch(`/api/monthly_analysis?${params.toString()}`);
+    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+    return await res.json();
+}
+
 export async function fetchReimbursementSummaryApi() {
     const res = await fetch("/api/reimbursement_summary");
     if (!res.ok) throw new Error(`HTTP error ${res.status}`);

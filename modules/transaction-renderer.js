@@ -1,7 +1,7 @@
-﻿import { state } from './state.js';
-import { updateTransactionReview, updateTransactionAssignmentApi, unconfirmTransaction, deleteTransactionApi } from './api.js';
-import { formatCurrency, getRulesForCategory } from './utils.js';
-import { loadMergeCandidates } from './merge-service.js';
+﻿import { state } from './state.js?v=20261212b';
+import { updateTransactionReview, updateTransactionAssignmentApi, unconfirmTransaction, deleteTransactionApi } from './api.js?v=20261212b';
+import { formatCurrency, getRulesForCategory } from './utils.js?v=20261212b';
+import { loadMergeCandidates } from './merge-service.js?v=20261212b';
 
 const ASSIGNMENT_TYPES = {
     travel: "travel",
@@ -499,7 +499,7 @@ export async function onAssignmentChange(txId) {
         const res = await updateTransactionAssignmentApi(txId, tripId, rentalPropertyId);
         if (res.status !== "success") {
             alert("Failed to save assignment: " + res.error);
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData({ preserveScroll: true });
             return;
         }
@@ -579,7 +579,7 @@ export async function submitTransactionReview(txId, event) {
     try {
         const res = await updateTransactionReview(txId, type, isB, ratio, mown, note, subtype, tripId, rentalPropertyId, isReimbursement);
         if (res.status === "success") {
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData({ preserveScroll: true });
         } else {
             alert("Failed to save review: " + res.error);
@@ -601,7 +601,7 @@ export async function toggleTransactionConfirm(txId, event) {
         try {
             const res = await unconfirmTransaction(txId);
             if (res.status === "success") {
-                const { loadData } = await import('../app.js');
+                const { loadData } = await import('../app.js?v=20261212b');
                 await loadData({ preserveScroll: true });
             } else {
                 alert("Failed to reset review status: " + res.error);
@@ -625,7 +625,7 @@ export async function deleteTransaction(txId, event) {
     try {
         const res = await deleteTransactionApi(txId);
         if (res.status === "success") {
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData({ preserveScroll: true });
         } else {
             alert("Delete failed: " + res.error);

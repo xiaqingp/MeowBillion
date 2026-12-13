@@ -1,5 +1,5 @@
-import { fetchMergeCandidates, mergeTransactionsApi } from './api.js';
-import { formatCurrency } from './utils.js';
+import { fetchMergeCandidates, mergeTransactionsApi } from './api.js?v=20261212b';
+import { formatCurrency } from './utils.js?v=20261212b';
 
 export async function loadMergeCandidates(legacyId) {
     const container = document.getElementById(`merge-candidates-${legacyId}`);
@@ -57,7 +57,7 @@ export async function executeManualMerge(legacyId, plaidId, event) {
         const res = await mergeTransactionsApi(legacyId, plaidId);
         if (res.status === "success") {
             alert("Merge complete.");
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData();
         } else {
             alert("Merge failed: " + res.error);
@@ -88,7 +88,7 @@ export async function executePreciseMerge(legacyId, event) {
         const res = await mergeTransactionsApi(legacyId, plaidId);
         if (res.status === "success") {
             alert("Merge complete.");
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData();
         } else {
             alert("Merge failed: " + res.error);

@@ -4,8 +4,8 @@ import {
     fetchAccountsApi, 
     syncTransactionsApi, 
     disconnectAccountsApi 
-} from './api.js';
-import { formatCurrency } from './utils.js';
+} from './api.js?v=20261212b';
+import { formatCurrency } from './utils.js?v=20261212b';
 
 const PLAID_LINK_SDK_URL = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
 let plaidSdkPromise = null;
@@ -110,13 +110,13 @@ export async function syncPlaidTransactions() {
         const res = await syncTransactionsApi();
         if (res.status === "success") {
             alert(`Sync complete. Imported ${res.new_transactions_count} new transactions.`);
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData({ refreshOverview: true });
         } else if (res.status === "partial_success") {
             const warningCount = (res.succeeded_items || []).filter(item => (item.warnings || []).length).length;
             const attentionCount = (res.failed_items || []).length + warningCount;
             alert(`Sync partially completed. Imported ${res.new_transactions_count || 0} new transactions. ${attentionCount} institution warning${attentionCount === 1 ? "" : "s"} need attention.`);
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData({ refreshOverview: true });
         } else if (res.status === "failed") {
             alert(`Sync failed. ${(res.failed_items || []).length} institutions need attention.`);
@@ -143,7 +143,7 @@ export async function handleDisconnect() {
         const res = await disconnectAccountsApi();
         if (res.status === "success") {
             alert("All Plaid connections were disconnected. Local transaction history was kept.");
-            const { loadData } = await import('../app.js');
+            const { loadData } = await import('../app.js?v=20261212b');
             await loadData();
         } else {
             alert("Disconnect failed: " + res.error);

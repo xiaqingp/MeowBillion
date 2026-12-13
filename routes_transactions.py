@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 from flask import Blueprint, request, jsonify
 
+import cache as app_cache
 from database import get_db
 from auth import current_user_id
 from routes_config import load_analysis_rules_config_from_db, load_categories_config_from_db
@@ -12,9 +13,9 @@ from classifier import constrain_classification_to_config, infer_transaction_cla
 
 transactions_bp = Blueprint('transactions', __name__)
 
-def load_canonical_categories():
+def load_canonical_categories(user_id=None):
     try:
-        categories = load_categories_config_from_db().get('categories', [])
+        categories = load_categories_config_from_db(user_id=user_id).get('categories', [])
     except Exception:
         categories = []
     return {category.lower(): category for category in categories}
@@ -23,9 +24,9 @@ def normalize_category_name(category, canonical_categories=None):
     name = (category or '').strip() or 'Other'
     return (canonical_categories or {}).get(name.lower(), name)
 
-def get_analysis_rules():
+def get_analysis_rules(user_id=None):
     try:
-        return load_analysis_rules_config_from_db()
+        return load_analysis_rules_config_from_db(user_id=user_id)
     except Exception:
         return {
             "travel": {"category": "Travel", "trip_source": "note", "category_source": "subtype", "year_prefix": True, "fallback_year": "Note"},
@@ -409,13 +410,23 @@ def get_transactions():
         return jsonify({"error": str(e)}), 500
 
 
+def build_reimbursement_summary_payload(user_id, use_cache=True):
+    def _compute():
+        conn = get_db()
+        try:
+            outstanding = reimbursement_summary(conn, user_id)
+        finally:
+            conn.close()
+        return {"to_be_reimbursed": outstanding}
+
+    return app_cache.get_or_set(user_id, "reimbursement_summary", _compute, use_cache=use_cache)
+
+
 @transactions_bp.route('/api/reimbursement_summary', methods=['GET'])
 def get_reimbursement_summary():
     try:
         user_id = current_user_id()
-        with get_db() as conn:
-            outstanding = reimbursement_summary(conn, user_id)
-        return jsonify({"to_be_reimbursed": outstanding})
+        return jsonify(build_reimbursement_summary_payload(user_id))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -555,13 +566,11 @@ def transaction_filter_options():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-@transactions_bp.route('/api/monthly_analysis', methods=['GET'])
-def monthly_analysis():
-    try:
-        user_id = current_user_id()
-        analysis_rules = get_analysis_rules()
+def _compute_monthly_analysis_payload(user_id):
+        analysis_rules = get_analysis_rules(user_id=user_id)
         rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
-        with get_db() as conn:
+        conn = get_db()
+        try:
             rows = conn.execute(
                 """
                 SELECT substr(date, 1, 7) AS month,
@@ -638,6 +647,8 @@ def monthly_analysis():
                 """,
                 (user_id,)
             ).fetchall()
+        finally:
+            conn.close()
 
         months = []
         totals = {"income": 0.0, "expense": 0.0, "living_expense": 0.0, "net_savings": 0.0}
@@ -661,7 +672,7 @@ def monthly_analysis():
             totals["living_expense"] += living
             totals["net_savings"] += net
 
-        canonical_categories = load_canonical_categories()
+        canonical_categories = load_canonical_categories(user_id=user_id)
         category_lookup = {}
         category_totals = {}
         for r in category_rows:
@@ -756,7 +767,7 @@ def monthly_analysis():
 
         totals["savings_rate"] = totals["net_savings"] / totals["income"] if totals["income"] else 0.0
         recent = months[-12:]
-        return jsonify({
+        return {
             "totals": totals,
             "months": months,
             "recent_months": recent,
@@ -771,7 +782,76 @@ def monthly_analysis():
             "income_subcategory_order": income_subcategory_order,
             "income_subcategory_matrix": income_subcategory_matrix,
             "yearly_income_subcategory_matrix": yearly_income_subcategory_matrix
-        })
+        }
+
+
+def build_monthly_analysis_payload(user_id, use_cache=True):
+    return app_cache.get_or_set(
+        user_id,
+        "monthly_analysis",
+        lambda: _compute_monthly_analysis_payload(user_id),
+        use_cache=use_cache,
+    )
+
+
+def build_current_month_summary_payload(user_id, month_prefix):
+    def _compute():
+        analysis_rules = get_analysis_rules(user_id=user_id)
+        rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
+        conn = get_db()
+        try:
+            row = conn.execute(
+                """
+                SELECT SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
+                                THEN COALESCE(ipay, 0) ELSE 0 END) AS income,
+                       SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
+                                THEN 0 ELSE -COALESCE(ipay, 0) END) AS expense,
+                       SUM(CASE WHEN lower(COALESCE(type, '')) NOT IN ('income', 'mortgage')
+                                THEN -COALESCE(ipay, 0) ELSE 0 END) AS expense_ex_mortgage,
+                       SUM(CASE WHEN lower(COALESCE(type, '')) NOT IN ('income', 'mortgage', 'tax', 'internal transfer', ?)
+                                THEN -COALESCE(ipay, 0) ELSE 0 END) AS living_expense
+                FROM transactions
+                WHERE user_id = ?
+                  AND date >= ? AND date <= ?
+                  AND COALESCE(pending, 0) = 0
+                  AND COALESCE(is_reimbursement, 0) = 0
+                  AND lower(COALESCE(type, '')) NOT IN ('internal transfer', ?)
+                """,
+                (rental_category, user_id, f"{month_prefix}-01", f"{month_prefix}-31", rental_category),
+            ).fetchone()
+        finally:
+            conn.close()
+        income = float((row["income"] if row else 0.0) or 0.0)
+        expense = float((row["expense"] if row else 0.0) or 0.0)
+        expense_ex_mortgage = float((row["expense_ex_mortgage"] if row else 0.0) or 0.0)
+        living_expense = float((row["living_expense"] if row else 0.0) or 0.0)
+        net = income - expense
+        month_row = {
+            "month": month_prefix,
+            "income": income,
+            "expense": expense,
+            "expense_ex_mortgage": expense_ex_mortgage,
+            "living_expense": living_expense,
+            "net_savings": net,
+            "savings_rate": (net / income if income else 0.0),
+        }
+        return {"months": [month_row], "recent_months": [month_row], "summary_only": True}
+
+    return app_cache.get_or_set(user_id, f"monthly_summary:{month_prefix}", _compute)
+
+
+@transactions_bp.route('/api/monthly_analysis', methods=['GET'])
+def monthly_analysis():
+    try:
+        user_id = current_user_id()
+        if str(request.args.get("current_month_only", "")).strip().lower() in ("1", "true", "yes"):
+            month_prefix = (request.args.get("month") or datetime.now().strftime("%Y-%m")).strip()[:7]
+            cached_full = app_cache.get(user_id, "monthly_analysis")
+            if cached_full is not app_cache._MISSING:
+                matched = [row for row in cached_full.get("months", []) if row.get("month") == month_prefix]
+                return jsonify({"months": matched, "recent_months": matched, "summary_only": True})
+            return jsonify(build_current_month_summary_payload(user_id, month_prefix))
+        return jsonify(build_monthly_analysis_payload(user_id))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1330,7 +1410,7 @@ def get_categories():
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT DISTINCT type FROM transactions WHERE user_id = ? AND type IS NOT NULL AND type != ''", (user_id,))
-        canonical_categories = load_canonical_categories()
+        canonical_categories = load_canonical_categories(user_id=user_id)
         cats = [
             normalize_category_name("Income" if str(r[0]).strip().lower() == "income" else r[0], canonical_categories)
             for r in cursor.fetchall()

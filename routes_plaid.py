@@ -16,6 +16,7 @@ from plaid.model.transactions_sync_request import TransactionsSyncRequest
 from plaid.model.accounts_balance_get_request import AccountsBalanceGetRequest
 from plaid.model.link_token_transactions import LinkTokenTransactions
 
+import cache as app_cache
 from database import get_db, detect_and_apply_transfer_type
 from auth import current_user_id
 from classifier import constrain_category_to_config, infer_transaction_classification_from_history, normalize_merchant_key, predict_custom_type, predict_transaction_classification
@@ -54,7 +55,19 @@ ASSET_BUCKETS = ("Cash", "Stock", "Bond", "Real Estate")
 CLEAR_CASH_SUBTYPES = {"checking", "savings", "money market", "cd"}
 INVESTMENT_TYPES = {"investment", "brokerage"}
 INVESTMENT_SUBTYPES = {"brokerage", "401k", "ira", "roth", "mutual fund"}
-ALLOCATION_CACHE = {"time": 0.0, "payload": None, "user_id": None}
+class _LegacyAllocationCache(dict):
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if key == "payload" and value is None:
+            app_cache.clear_all()
+
+    def update(self, *args, **kwargs):
+        super().update(*args, **kwargs)
+        if self.get("payload") is None:
+            app_cache.clear_all()
+
+
+ALLOCATION_CACHE = _LegacyAllocationCache({"time": 0.0, "payload": None, "user_id": None})
 ALLOCATION_CACHE_LOCK = threading.Lock()
 INVESTMENT_INCOME_SUBTYPE_MAP = {
     "interest": "Interest",
@@ -1560,10 +1573,10 @@ def perform_sync(user_id=None):
     
     conn.commit()
     conn.close()
-    ALLOCATION_CACHE["time"] = 0.0
-    ALLOCATION_CACHE["payload"] = None
+    app_cache.invalidate_user(user_id)
     if succeeded_items:
         persist_current_allocation_history_snapshot(user_id, today_str)
+        app_cache.invalidate_user(user_id)
     status = summarize_sync_results(succeeded_items, failed_items)
     return {
         "status": status,
@@ -2335,10 +2348,11 @@ def manual_assets_api():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-def load_allocation_history_snapshots():
-    user_id = current_user_id()
+def load_allocation_history_snapshots(user_id=None):
+    user_id = user_id or current_user_id()
     history = []
-    with get_db() as conn:
+    conn = get_db()
+    try:
         rows = conn.execute(
             """
             SELECT date, cash, stock, bond, real_estate, liabilities, net_worth, source
@@ -2348,6 +2362,8 @@ def load_allocation_history_snapshots():
             """,
             (user_id,)
         ).fetchall()
+    finally:
+        conn.close()
     for row in rows:
         group = {
             "date": row["date"],
@@ -2367,10 +2383,11 @@ def load_allocation_history_snapshots():
         history.append(group)
     return history
 
-def load_manual_asset_values_by_date():
-    user_id = current_user_id()
+def load_manual_asset_values_by_date(user_id=None):
+    user_id = user_id or current_user_id()
     by_date = {}
-    with get_db() as conn:
+    conn = get_db()
+    try:
         rows = conn.execute(
             """
             SELECT date, SUM(value) AS real_estate
@@ -2381,13 +2398,16 @@ def load_manual_asset_values_by_date():
             """,
             (user_id,)
         ).fetchall()
+    finally:
+        conn.close()
     for row in rows:
         by_date[row["date"]] = {"Real Estate": float(row["real_estate"] or 0.0)}
     return by_date
 
-def load_account_value_estimates():
-    user_id = current_user_id()
-    with get_db() as conn:
+def load_account_value_estimates(user_id=None):
+    user_id = user_id or current_user_id()
+    conn = get_db()
+    try:
         rows = conn.execute(
             """
             SELECT e.account_id, e.date, e.value, e.cash_pct, e.stock_pct, e.bond_pct, e.real_estate_pct
@@ -2400,19 +2420,19 @@ def load_account_value_estimates():
             """,
             (user_id,)
         ).fetchall()
+    finally:
+        conn.close()
     return [dict(row) for row in rows]
 
 def build_allocation_accounts_payload(use_cache=True, user_id=None):
     user_id = user_id or current_user_id()
-    now = time.time()
-    if use_cache and ALLOCATION_CACHE["user_id"] == user_id and ALLOCATION_CACHE["payload"] and now - ALLOCATION_CACHE["time"] < 45:
-        return ALLOCATION_CACHE["payload"]
     if use_cache:
-        with ALLOCATION_CACHE_LOCK:
-            now = time.time()
-            if ALLOCATION_CACHE["user_id"] == user_id and ALLOCATION_CACHE["payload"] and now - ALLOCATION_CACHE["time"] < 45:
-                return ALLOCATION_CACHE["payload"]
-            return build_allocation_accounts_payload(use_cache=False, user_id=user_id)
+        return app_cache.get_or_set(
+            user_id,
+            "allocation_accounts",
+            lambda: build_allocation_accounts_payload(use_cache=False, user_id=user_id),
+            use_cache=True,
+        )
 
     overrides = load_allocation_overrides(user_id=user_id)
 
@@ -2555,7 +2575,7 @@ def build_allocation_accounts_payload(use_cache=True, user_id=None):
         "liabilities": liabilities,
         "net_worth": linked_assets + manual_assets - liabilities,
     }
-    ALLOCATION_CACHE["time"] = now
+    ALLOCATION_CACHE["time"] = time.time()
     ALLOCATION_CACHE["payload"] = payload
     ALLOCATION_CACHE["user_id"] = user_id
     return payload
@@ -2677,11 +2697,12 @@ def get_account_balance_history():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-@plaid_bp.route('/api/allocation_history', methods=['GET'])
-def get_allocation_history():
-    try:
-        user_id = current_user_id()
-        allocation_payload = build_allocation_accounts_payload()
+def build_allocation_history_payload(user_id=None, use_cache=True):
+    user_id = user_id or current_user_id()
+    today_key = datetime.now().date().isoformat()
+
+    def _compute():
+        allocation_payload = build_allocation_accounts_payload(user_id=user_id)
         pct_by_account = {
             row["account_id"]: normalize_percentages(row.get("percentages") or {})
             for row in allocation_payload.get("accounts", [])
@@ -2698,9 +2719,10 @@ def get_allocation_history():
                 continue
             for key in ASSET_BUCKETS:
                 manual_asset_totals[key] += float((row.get("categories") or {}).get(key) or 0.0)
-        manual_asset_values_by_date = load_manual_asset_values_by_date()
+        manual_asset_values_by_date = load_manual_asset_values_by_date(user_id=user_id)
 
-        with get_db() as conn:
+        conn = get_db()
+        try:
             history_rows = conn.execute(
                 """
                 SELECT h.date, h.account_id, h.balance_current, a.type, COALESCE(a.active, 1) AS active
@@ -2720,13 +2742,15 @@ def get_allocation_history():
                 """,
                 (user_id,),
             ).fetchall()
+        finally:
+            conn.close()
 
         allocation_snapshots_by_account = {}
         for snapshot in allocation_snapshot_rows:
             allocation_snapshots_by_account.setdefault(snapshot["account_id"], []).append(snapshot)
 
         def allocation_percentages_for_date(account_id, date):
-            if account_id in manual_override_account_ids and date == datetime.now().date().isoformat():
+            if account_id in manual_override_account_ids and date == today_key:
                 return pct_by_account.get(account_id, normalize_percentages({"Cash": 100}))
             candidates = allocation_snapshots_by_account.get(account_id) or []
             snapshot = next((row for row in reversed(candidates) if row["date"] <= date), None)
@@ -2739,7 +2763,7 @@ def get_allocation_history():
                 "Real Estate": snapshot["real_estate_pct"],
             })
 
-        by_date = {row["date"]: row for row in load_allocation_history_snapshots()}
+        by_date = {row["date"]: row for row in load_allocation_history_snapshots(user_id=user_id)}
         for group in by_date.values():
             if group.get("source") in ("imported", "snapshot"):
                 group["Real Estate"] = 0.0
@@ -2795,7 +2819,7 @@ def get_allocation_history():
                 for key in ASSET_BUCKETS:
                     group[key] += balance * pct.get(key, 0.0) / 100.0
 
-        for estimate in load_account_value_estimates():
+        for estimate in load_account_value_estimates(user_id=user_id):
             date = estimate.get("date")
             account_id = estimate.get("account_id")
             if not date or (account_id, date) in actual_account_dates:
@@ -2848,8 +2872,7 @@ def get_allocation_history():
                     group["Cash"] + group["Stock"] + group["Bond"] + group["Real Estate"] - group["liabilities"]
                 )
 
-        today = datetime.now().date().isoformat()
-        current = by_date.setdefault(today, {"date": today})
+        current = by_date.setdefault(today_key, {"date": today_key})
         for key in ASSET_BUCKETS:
             current[key] = float((allocation_payload.get("totals") or {}).get(key) or 0.0)
         current["liabilities"] = float(allocation_payload.get("liabilities") or 0.0)
@@ -2857,7 +2880,20 @@ def get_allocation_history():
         current["source"] = "current"
 
         series = [by_date[date] for date in sorted(by_date.keys())]
-        return jsonify({"history": series, "categories": ["Net Worth", *ASSET_BUCKETS]})
+        return {"history": series, "categories": ["Net Worth", *ASSET_BUCKETS]}
+
+    return app_cache.get_or_set(
+        user_id,
+        f"allocation_history:{today_key}",
+        _compute,
+        use_cache=use_cache,
+    )
+
+
+@plaid_bp.route('/api/allocation_history', methods=['GET'])
+def get_allocation_history():
+    try:
+        return jsonify(build_allocation_history_payload())
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2989,14 +3025,8 @@ def get_net_worth_drivers():
 
     try:
         user_id = current_user_id()
-        allocation_response = get_allocation_history()
-        if isinstance(allocation_response, tuple):
-            response, status = allocation_response
-            if status >= 400:
-                return response, status
-        else:
-            response = allocation_response
-        history = (response.get_json(silent=True) or {}).get("history") or []
+        history_payload = build_allocation_history_payload(user_id=user_id)
+        history = history_payload.get("history") or []
         selected_index = next(
             (index for index, row in enumerate(history) if row.get("date") == selected_date),
             None,
@@ -3004,50 +3034,58 @@ def get_net_worth_drivers():
         if selected_index is None or selected_index == 0:
             return jsonify({"error": "Net Worth snapshot or previous snapshot not found"}), 404
 
-        selected = history[selected_index]
-        previous = history[selected_index - 1]
-        net_worth = float(selected.get("Net Worth") or 0.0)
-        previous_net_worth = float(previous.get("Net Worth") or 0.0)
-        net_worth_change = round(net_worth - previous_net_worth, 2)
-        items = _net_worth_driver_items(user_id, selected_date, previous["date"])
-        explained_change = round(sum(row["contribution"] for row in items), 2)
-        unattributed_change = round(net_worth_change - explained_change, 2)
-        if abs(unattributed_change) < 0.01:
-            unattributed_change = 0.0
-        if abs(net_worth_change) < 0.01:
-            coverage_pct = 100.0 if unattributed_change == 0 else 0.0
-        else:
-            coverage_pct = max(
-                0.0,
-                min(100.0, (1.0 - abs(unattributed_change) / abs(net_worth_change)) * 100.0),
-            )
+        def _compute_drivers():
+            selected = history[selected_index]
+            previous = history[selected_index - 1]
+            net_worth = float(selected.get("Net Worth") or 0.0)
+            previous_net_worth = float(previous.get("Net Worth") or 0.0)
+            net_worth_change = round(net_worth - previous_net_worth, 2)
+            items = _net_worth_driver_items(user_id, selected_date, previous["date"])
+            explained_change = round(sum(row["contribution"] for row in items), 2)
+            unattributed_change = round(net_worth_change - explained_change, 2)
+            if abs(unattributed_change) < 0.01:
+                unattributed_change = 0.0
+            if abs(net_worth_change) < 0.01:
+                coverage_pct = 100.0 if unattributed_change == 0 else 0.0
+            else:
+                coverage_pct = max(
+                    0.0,
+                    min(100.0, (1.0 - abs(unattributed_change) / abs(net_worth_change)) * 100.0),
+                )
 
-        top_up = sorted(
-            (row for row in items if row["contribution"] > 0),
-            key=lambda row: row["contribution"],
-            reverse=True,
-        )[:3]
-        top_down = sorted(
-            (row for row in items if row["contribution"] < 0),
-            key=lambda row: row["contribution"],
-        )[:3]
-        return jsonify({
-            "date": selected_date,
-            "previous_date": previous["date"],
-            "net_worth": round(net_worth, 2),
-            "previous_net_worth": round(previous_net_worth, 2),
-            "net_worth_change": net_worth_change,
-            "change_pct": (
-                round(net_worth_change / abs(previous_net_worth) * 100.0, 4)
-                if previous_net_worth
-                else None
-            ),
-            "explained_change": explained_change,
-            "unattributed_change": unattributed_change,
-            "coverage_pct": round(coverage_pct, 1),
-            "top_up": top_up,
-            "top_down": top_down,
-        })
+            top_up = sorted(
+                (row for row in items if row["contribution"] > 0),
+                key=lambda row: row["contribution"],
+                reverse=True,
+            )[:3]
+            top_down = sorted(
+                (row for row in items if row["contribution"] < 0),
+                key=lambda row: row["contribution"],
+            )[:3]
+            return {
+                "date": selected_date,
+                "previous_date": previous["date"],
+                "net_worth": round(net_worth, 2),
+                "previous_net_worth": round(previous_net_worth, 2),
+                "net_worth_change": net_worth_change,
+                "change_pct": (
+                    round(net_worth_change / abs(previous_net_worth) * 100.0, 4)
+                    if previous_net_worth
+                    else None
+                ),
+                "explained_change": explained_change,
+                "unattributed_change": unattributed_change,
+                "coverage_pct": round(coverage_pct, 1),
+                "top_up": top_up,
+                "top_down": top_down,
+            }
+
+        payload = app_cache.get_or_set(
+            user_id,
+            f"net_worth_drivers:{selected_date}:{datetime.now().date().isoformat()}",
+            _compute_drivers,
+        )
+        return jsonify(payload)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

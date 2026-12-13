@@ -6,7 +6,8 @@ from flask import Flask, g, request, jsonify, send_from_directory
 from dotenv import load_dotenv
 from werkzeug.serving import WSGIRequestHandler
 
-from database import init_db
+import cache as app_cache
+from database import checkpoint_wal, init_db
 from routes_plaid import plaid_bp
 from routes_transactions import transactions_bp
 from routes_config import config_bp
@@ -65,9 +66,28 @@ GZIP_MIN_BYTES = 512
 STATIC_CACHE_EXTENSIONS = (".js", ".css", ".svg", ".png", ".ico", ".woff2")
 
 
+NON_DATA_MUTATION_PATHS = frozenset({
+    "/api/auth/login",
+    "/api/auth/mobile/login",
+    "/api/auth/logout",
+    "/api/auth/mobile/logout",
+    "/api/create_link_token",
+})
+
+
 @app.after_request
 def optimize_http_response(response):
     path = request.path or ""
+    if (
+        path.startswith("/api/")
+        and request.method in ("POST", "PUT", "PATCH", "DELETE")
+        and 200 <= response.status_code < 300
+        and path not in NON_DATA_MUTATION_PATHS
+    ):
+        from auth import current_user_id
+        user_id = current_user_id()
+        if user_id:
+            app_cache.invalidate_user(user_id)
     if not path.startswith("/api/"):
         if path in ("/", "/index.html"):
             response.headers["Cache-Control"] = "no-cache"
@@ -181,6 +201,30 @@ def sync_schedule_api():
             conn.commit()
         return jsonify({"daily_sync_time": load_daily_sync_time(conn), "can_edit": can_edit})
 
+def warm_overview_caches(user_ids=None):
+    from database import get_db
+    from routes_plaid import build_allocation_accounts_payload, build_allocation_history_payload
+    from routes_transactions import build_monthly_analysis_payload, build_reimbursement_summary_payload
+
+    if user_ids is None:
+        conn = get_db()
+        try:
+            user_ids = [r["id"] for r in conn.execute("SELECT id FROM users WHERE active = 1").fetchall()]
+        finally:
+            conn.close()
+
+    for user_id in user_ids:
+        try:
+            # Warm monthly_analysis first so any one-time default config seeding happens
+            # before the remaining caches record their steady-state DB file fingerprint.
+            build_monthly_analysis_payload(user_id=user_id)
+            build_allocation_accounts_payload(user_id=user_id)
+            build_allocation_history_payload(user_id=user_id)
+            build_reimbursement_summary_payload(user_id=user_id)
+        except Exception as warm_err:
+            print(f" * Overview cache warmup skipped for user {user_id}: {warm_err}")
+
+
 def start_scheduler():
     import threading
     import time
@@ -188,11 +232,14 @@ def start_scheduler():
     
     def scheduler_loop():
         print(" * Background Auto-Sync Scheduler started.")
+        warm_overview_caches()
+        print(" * Overview cache warmup complete.")
         while True:
             try:
                 from database import get_db
                 from routes_plaid import perform_sync
-                with get_db() as conn:
+                conn = get_db()
+                try:
                     now = datetime.now()
                     sync_time = load_daily_sync_time(conn)
                     scheduled_at = datetime.fromisoformat(f"{now.date().isoformat()}T{sync_time}")
@@ -201,6 +248,8 @@ def start_scheduler():
                     ).fetchone()
                     should_run = now >= scheduled_at and not (last_run and last_run["value"] == now.date().isoformat())
                     users = [r["id"] for r in conn.execute("SELECT id FROM users WHERE active = 1").fetchall()] if should_run else []
+                finally:
+                    conn.close()
                 if not should_run:
                     time.sleep(30)
                     continue
@@ -211,12 +260,17 @@ def start_scheduler():
                         total_new += int((perform_sync(user_id=user_id) or {}).get("new_transactions_count") or 0)
                     except Exception as user_err:
                         print(f" * [{datetime.now().isoformat()}] Auto-sync failed for user {user_id}: {user_err}")
-                with get_db() as conn:
+                conn = get_db()
+                try:
                     conn.execute(
                         "INSERT OR REPLACE INTO sync_metadata (key, value) VALUES (?, ?)",
                         (DAILY_AUTO_SYNC_DATE_KEY, datetime.now().date().isoformat()),
                     )
                     conn.commit()
+                finally:
+                    conn.close()
+                checkpoint_wal()
+                warm_overview_caches(users)
                 print(f" * [{datetime.now().isoformat()}] Auto-sync complete. Synced {total_new} transactions.")
             except Exception as e:
                 print(f" * [{datetime.now().isoformat()}] Auto-sync failed: {e}")

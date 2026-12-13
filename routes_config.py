@@ -128,7 +128,7 @@ def normalize_analysis_rules_config(data):
     return config
 
 
-def save_analysis_rules_config_to_db(conn, data):
+def save_analysis_rules_config_to_db(conn, data, user_id=None):
     normalized = normalize_analysis_rules_config(data)
     ensure_app_config_table(conn)
     conn.execute(
@@ -139,18 +139,18 @@ def save_analysis_rules_config_to_db(conn, data):
             value = excluded.value,
             updated_at = CURRENT_TIMESTAMP
         """,
-        (scoped_key(ANALYSIS_RULES_CONFIG_KEY), json.dumps(normalized, ensure_ascii=False))
+        (scoped_key(ANALYSIS_RULES_CONFIG_KEY, user_id), json.dumps(normalized, ensure_ascii=False))
     )
     conn.commit()
     return normalized
 
 
-def load_analysis_rules_config_from_db():
+def load_analysis_rules_config_from_db(user_id=None):
     conn = get_db()
     try:
         cursor = conn.cursor()
         try:
-            cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(ANALYSIS_RULES_CONFIG_KEY),))
+            cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(ANALYSIS_RULES_CONFIG_KEY, user_id),))
             row = cursor.fetchone()
         except sqlite3.OperationalError:
             ensure_app_config_table(conn)
@@ -158,7 +158,7 @@ def load_analysis_rules_config_from_db():
         if row:
             return normalize_analysis_rules_config(json.loads(row['value']))
 
-        return save_analysis_rules_config_to_db(conn, DEFAULT_ANALYSIS_RULES_CONFIG)
+        return save_analysis_rules_config_to_db(conn, DEFAULT_ANALYSIS_RULES_CONFIG, user_id=user_id)
     finally:
         conn.close()
 
