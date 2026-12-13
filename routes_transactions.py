@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import math
 import uuid
@@ -794,7 +795,27 @@ def build_monthly_analysis_payload(user_id, use_cache=True):
     )
 
 
+def _empty_month_summary_row(month_prefix):
+    return {
+        "month": month_prefix,
+        "income": 0.0,
+        "expense": 0.0,
+        "expense_ex_mortgage": 0.0,
+        "living_expense": 0.0,
+        "net_savings": 0.0,
+        "savings_rate": 0.0,
+    }
+
+
+def _normalize_month_prefix(raw_month):
+    candidate = (raw_month or "").strip()[:7]
+    if re.fullmatch(r"\d{4}-\d{2}", candidate):
+        return candidate
+    return datetime.now().strftime("%Y-%m")
+
+
 def build_current_month_summary_payload(user_id, month_prefix):
+    month_prefix = _normalize_month_prefix(month_prefix)
     def _compute():
         analysis_rules = get_analysis_rules(user_id=user_id)
         rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
@@ -845,11 +866,12 @@ def monthly_analysis():
     try:
         user_id = current_user_id()
         if str(request.args.get("current_month_only", "")).strip().lower() in ("1", "true", "yes"):
-            month_prefix = (request.args.get("month") or datetime.now().strftime("%Y-%m")).strip()[:7]
+            month_prefix = _normalize_month_prefix(request.args.get("month"))
             cached_full = app_cache.get(user_id, "monthly_analysis")
             if cached_full is not app_cache._MISSING:
                 matched = [row for row in cached_full.get("months", []) if row.get("month") == month_prefix]
-                return jsonify({"months": matched, "recent_months": matched, "summary_only": True})
+                rows = matched if matched else [_empty_month_summary_row(month_prefix)]
+                return jsonify({"months": rows, "recent_months": rows, "summary_only": True})
             return jsonify(build_current_month_summary_payload(user_id, month_prefix))
         return jsonify(build_monthly_analysis_payload(user_id))
     except Exception as e:

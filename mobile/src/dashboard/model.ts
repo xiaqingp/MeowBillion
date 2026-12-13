@@ -27,6 +27,16 @@ export type HistoryPoint = { date: string; 'Net Worth': number } & Partial<Recor
 
 const RANGE_DAYS: Partial<Record<TrendRange, number>> = { '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '5Y': 365 * 5 };
 
+export function formatLocalMonth(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+export function buildMonthlySummaryPath(date: Date = new Date()): string {
+  return `/api/monthly_analysis?current_month_only=1&month=${formatLocalMonth(date)}`;
+}
+
 export function buildDashboard({
   allocation,
   analysis,

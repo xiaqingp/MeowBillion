@@ -56,6 +56,7 @@ import {
   Allocation,
   AssetBucket,
   buildDashboard,
+  buildMonthlySummaryPath,
   filterAllocationGroupsByBucket,
   filterHistoryByRange,
   HistoryPoint,
@@ -232,7 +233,7 @@ export default function App() {
     setLoading(true);
     setError(null);
     const allocationRequest = api.get<Allocation>("/api/allocation_accounts", read);
-    loadMetric<OverviewAnalysis>("/api/monthly_analysis", (value) => { analysis = value; });
+    loadMetric<OverviewAnalysis>(buildMonthlySummaryPath(), (value) => { analysis = value; });
     loadMetric<{ total_count?: number }>("/api/transactions?reviewed_filter=unreviewed&page=1&limit=1",
       (value) => { unreviewedCount = Number(value.total_count ?? 0); });
     loadMetric<{ to_be_reimbursed?: number }>("/api/reimbursement_summary",

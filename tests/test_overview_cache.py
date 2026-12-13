@@ -194,15 +194,66 @@ class OverviewCacheTests(unittest.TestCase):
         self.assertEqual(connect_calls, [], f"Pre-warmed endpoints should not touch SQLite: {connect_calls}")
 
     def test_current_month_only_monthly_analysis_matches_full_payload(self):
-        self._login(self.user_a)
-        summary = self.client.get("/api/monthly_analysis?current_month_only=1&month=2026-12").get_json()
-        full = self.client.get("/api/monthly_analysis").get_json()
+        # Add edge-case categories (Mortgage, Tax, Rentals, Internal Transfer, Pending)
+        conn = database.get_db()
+        try:
+            conn.execute(
+                """
+                INSERT INTO transactions
+                    (transaction_id, user_id, date, merchant, amount, direction, account_name, type, ipay, pending, reviewed, is_reimbursement)
+                VALUES
+                    ('tx-mort', ?, '2026-12-08', 'Mortgage Co', 1000.0, 'outflow', 'acc-a', 'Mortgage', -1000.0, 0, 1, 0),
+                    ('tx-tax', ?, '2026-12-09', 'IRS', 250.0, 'outflow', 'acc-a', 'Tax', -250.0, 0, 1, 0),
+                    ('tx-rent', ?, '2026-12-10', 'Rental Repair', 300.0, 'outflow', 'acc-a', 'Rentals', -300.0, 0, 1, 0),
+                    ('tx-xfer', ?, '2026-12-11', 'Transfer', 500.0, 'outflow', 'acc-a', 'Internal Transfer', -500.0, 0, 1, 0),
+                    ('tx-pend', ?, '2026-12-12', 'Pending Coffee', 15.0, 'outflow', 'acc-a', 'Food', -15.0, 1, 0, 0)
+                """,
+                (self.user_a, self.user_a, self.user_a, self.user_a, self.user_a),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        app_cache.clear_all()
 
-        self.assertTrue(summary["summary_only"])
-        self.assertEqual(len(summary["months"]), 1)
+        self._login(self.user_a)
+        # 1. Cold summary (monthly_analysis full cache NOT populated yet)
+        cold_summary = self.client.get("/api/monthly_analysis?current_month_only=1&month=2026-12").get_json()
+        # 2. Populate full monthly_analysis cache
+        full = self.client.get("/api/monthly_analysis").get_json()
+        # 3. Warm full-cache summary hit
+        warm_summary = self.client.get("/api/monthly_analysis?current_month_only=1&month=2026-12").get_json()
+
+        self.assertTrue(cold_summary["summary_only"])
+        self.assertTrue(warm_summary["summary_only"])
+        self.assertEqual(len(cold_summary["months"]), 1)
         full_dec = next(row for row in full["months"] if row["month"] == "2026-12")
-        self.assertEqual(summary["months"][0]["income"], full_dec["income"])
-        self.assertEqual(summary["months"][0]["expense"], full_dec["expense"])
+        self.assertEqual(cold_summary["months"][0], full_dec)
+        self.assertEqual(warm_summary["months"][0], full_dec)
+        self.assertEqual(cold_summary, warm_summary)
+
+    def test_current_month_only_with_zero_transactions_matches_between_cold_and_warm_cache(self):
+        self._login(self.user_a)
+        app_cache.clear_all()
+
+        # Cold summary for a month with zero transactions (e.g., start of next month)
+        cold_empty = self.client.get("/api/monthly_analysis?current_month_only=1&month=2027-01").get_json()
+        # Populate full cache (only has 2026-12)
+        self.assertEqual(self.client.get("/api/monthly_analysis").status_code, 200)
+        # Warm full-cache hit for the same zero-transaction month
+        warm_empty = self.client.get("/api/monthly_analysis?current_month_only=1&month=2027-01").get_json()
+
+        expected_row = {
+            "month": "2027-01",
+            "income": 0.0,
+            "expense": 0.0,
+            "expense_ex_mortgage": 0.0,
+            "living_expense": 0.0,
+            "net_savings": 0.0,
+            "savings_rate": 0.0,
+        }
+        expected = {"months": [expected_row], "recent_months": [expected_row], "summary_only": True}
+        self.assertEqual(cold_empty, expected)
+        self.assertEqual(warm_empty, expected)
 
     def test_reimbursement_partial_index_and_consistent_es_module_versions(self):
         conn = database.get_db()

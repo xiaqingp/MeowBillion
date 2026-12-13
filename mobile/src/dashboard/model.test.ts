@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildDashboard, buildPortfolioRows, chartPointPositions, filterAllocationGroupsByBucket, filterHistoryByRange, groupAllocationAccounts, nearestPointIndex } from './model';
+import {
+  buildDashboard,
+  buildMonthlySummaryPath,
+  buildPortfolioRows,
+  chartPointPositions,
+  filterAllocationGroupsByBucket,
+  filterHistoryByRange,
+  formatLocalMonth,
+  groupAllocationAccounts,
+  nearestPointIndex,
+} from './model';
 
 test('uses the backend net worth without recalculating it from frontend totals', () => {
   const dashboard = buildDashboard({
@@ -92,4 +102,27 @@ test('filters allocation groups and totals by a selected asset bucket', () => {
   assert.equal(filtered[0]?.accounts.length, 1);
   assert.equal(filtered[0]?.accounts[0]?.name, 'Stock');
   assert.equal(filtered[0]?.total, 200);
+});
+
+test('formats local year-month and builds current-month summary path', () => {
+  const jan = new Date(2026, 0, 1, 8, 30, 0);
+  const dec = new Date(2026, 11, 31, 23, 59, 0);
+  assert.equal(formatLocalMonth(jan), '2026-01');
+  assert.equal(formatLocalMonth(dec), '2026-12');
+  assert.equal(buildMonthlySummaryPath(jan), '/api/monthly_analysis?current_month_only=1&month=2026-01');
+  assert.equal(buildMonthlySummaryPath(dec), '/api/monthly_analysis?current_month_only=1&month=2026-12');
+});
+
+test('displays zero income and expense when current month summary has no transactions', () => {
+  const dashboard = buildDashboard({
+    allocation: { net_worth: 5000, totals: { Cash: 5000 } },
+    analysis: {
+      recent_months: [{ month: '2027-01', income: 0, expense: 0 }],
+    },
+    unreviewedCount: 0,
+    reimbursementOutstanding: 0,
+    history: [],
+  });
+  assert.equal(dashboard.monthlyIncome, 0);
+  assert.equal(dashboard.monthlyExpense, 0);
 });
