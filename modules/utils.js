@@ -1,4 +1,4 @@
-﻿import { state } from './state.js?v=20261213a';
+﻿import { state } from './state.js?v=20261213c';
 
 export function formatCurrency(amount) {
     return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(Math.abs(amount)).replace('$', '');

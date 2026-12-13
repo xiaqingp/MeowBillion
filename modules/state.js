@@ -11,7 +11,7 @@ export const state = {
         search: "",
         direction: "all",
         category: "all",
-        reviewed: "all",
+        reviewed: "needs_review",
         reimbursement: "all",
         month: "",
         startDate: "",

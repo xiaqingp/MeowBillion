@@ -557,7 +557,7 @@ def transaction_filter_options():
             statuses = [
                 {"value": value, "label": label, "count": int(status_counts[value] or 0)}
                 for value, label in status_defs
-                if int(status_counts[value] or 0) > 0
+                if value == "needs_review" or int(status_counts[value] or 0) > 0
             ]
         return jsonify({
             "min_date": date_range["min_date"],

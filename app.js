@@ -1,4 +1,4 @@
-﻿import { state } from './modules/state.js?v=20261213a';
+﻿import { state } from './modules/state.js?v=20261213c';
 import {
     fetchCredentialsStatus, 
     fetchTransactions, 
@@ -42,7 +42,7 @@ import {
     updateRentalPropertyRuleApi,
     deleteRentalPropertyRuleApi,
     applyRentalPropertyRulesApi
-} from './modules/api.js?v=20261213a';
+} from './modules/api.js?v=20261213c';
 import { 
     loadAccounts, 
     syncPlaidTransactions, 
@@ -50,7 +50,7 @@ import {
     linkNewBank,
     ensurePlaidLinkLoaded,
     renderAccountsList
-} from './modules/plaid-service.js?v=20261213a';
+} from './modules/plaid-service.js?v=20261213c';
 import { 
     renderCategoryConfigView, 
     addNewCategory, 
@@ -59,12 +59,12 @@ import {
     addNewSubcategory, 
     deleteSubcategory, 
     saveCategoriesConfig 
-} from './modules/config-view.js?v=20261213a';
+} from './modules/config-view.js?v=20261213c';
 import { 
     loadMergeCandidates, 
     executeManualMerge, 
     executePreciseMerge 
-} from './modules/merge-service.js?v=20261213a';
+} from './modules/merge-service.js?v=20261213c';
 import { 
     applyQuickTemplate, 
     toggleCreatePanel, 
@@ -72,7 +72,7 @@ import {
     updateCreateSplitPreview, 
     submitCreateManual, 
     onCreateCategoryChange 
-} from './modules/creator-panel.js?v=20261213a';
+} from './modules/creator-panel.js?v=20261213c';
 import { 
     renderTransactionsList, 
     updateSplitPreview, 
@@ -81,7 +81,7 @@ import {
     deleteTransaction, 
     onRowCategoryChange,
     onAssignmentChange
-} from './modules/transaction-renderer.js?v=20261213a';
+} from './modules/transaction-renderer.js?v=20261213c';
 import { 
     formatCurrency, 
     enableResizableColumns,
@@ -90,7 +90,7 @@ import {
     populateStatusMultiselectOptions,
     getMultiselectValues,
     setMultiselectValues
-} from './modules/utils.js?v=20261213a';
+} from './modules/utils.js?v=20261213c';
 
 const CHART_COLORS = Object.freeze({
     brand: "#078F8B",
@@ -3147,6 +3147,7 @@ function applyTransactionFiltersToControls() {
         const selected = normalizedValue === "all" ? available : normalizedValue === "none" ? [] : String(normalizedValue).split(",");
         setMultiselectValues(containerId, selected);
     });
+    updateMobileFilterBadge();
 }
 
 function getMonthDateRange(monthValue) {

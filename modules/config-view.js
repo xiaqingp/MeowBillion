@@ -1,7 +1,7 @@
-import { state } from './state.js?v=20261213a';
-import { saveCategoriesConfigApi } from './api.js?v=20261213a';
-import { getRulesForCategory } from './utils.js?v=20261213a';
-import { renderTransactionsList } from './transaction-renderer.js?v=20261213a';
+import { state } from './state.js?v=20261213c';
+import { saveCategoriesConfigApi } from './api.js?v=20261213c';
+import { getRulesForCategory } from './utils.js?v=20261213c';
+import { renderTransactionsList } from './transaction-renderer.js?v=20261213c';
 
 let categoryAutosaveTimer = null;
 let categorySaveRequestId = 0;
@@ -243,7 +243,7 @@ export async function saveCategoriesConfig(options = {}) {
     try {
         const data = await saveCategoriesConfigApi(state.categoriesConfig);
         if (data.status === "success") {
-            const { updateCategoryFilterOptions } = await import('../app.js?v=20261213a');
+            const { updateCategoryFilterOptions } = await import('../app.js?v=20261213c');
             updateCategoryFilterOptions();
             renderTransactionsList();
         } else if (!silent) {

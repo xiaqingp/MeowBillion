@@ -27,6 +27,15 @@ class TransactionFilterResetUiTests(unittest.TestCase):
         self.assertIn(declaration, setup_filters)
         self.assertLess(setup_filters.index(declaration), setup_filters.index(binding))
 
+    def test_transactions_default_to_needs_review_on_desktop_and_mobile(self):
+        state_js = (ROOT / "modules" / "state.js").read_text(encoding="utf-8")
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        routes_tx = (ROOT / "routes_transactions.py").read_text(encoding="utf-8")
+
+        self.assertIn('reviewed: "needs_review"', state_js)
+        self.assertIn('<span>Needs review</span>', html)
+        self.assertIn('if value == "needs_review" or int(status_counts[value] or 0) > 0', routes_tx)
+
 
 if __name__ == "__main__":
     unittest.main()
