@@ -1,18 +1,22 @@
 import os
 import sqlite3
+import threading
 import uuid
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from flask import Blueprint, g, jsonify, has_request_context, request, session
+from flask import Blueprint, g, jsonify, has_app_context, has_request_context, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from database import get_db
+import database
+from database import get_db, get_request_db
 
 auth_bp = Blueprint("auth", __name__)
 MOBILE_SESSION_TTL_DAYS = 30
 MOBILE_LAST_USED_UPDATE_INTERVAL_SECONDS = 600
+_LAST_USED_LOCK = threading.Lock()
+_LAST_USED_CLAIMED = set()
 
 
 def current_user_id():
@@ -57,7 +61,8 @@ def authenticate_mobile_token(authorization_header):
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     now_dt = utc_now()
     now = now_dt.isoformat()
-    conn = get_db()
+    owns_conn = not has_app_context()
+    conn = get_db() if owns_conn else get_request_db()
     try:
         row = conn.execute(
             """
@@ -80,14 +85,39 @@ def authenticate_mobile_token(authorization_header):
             except ValueError:
                 should_update_last_used = True
         if should_update_last_used:
-            conn.execute(
-                "UPDATE mobile_session_tokens SET last_used_at = ? WHERE id = ?",
-                (now, row["id"]),
-            )
-            conn.commit()
+            claim_key = (database.DB_FILE, row["id"], last_used_raw)
+            claimed = False
+            with _LAST_USED_LOCK:
+                if claim_key not in _LAST_USED_CLAIMED:
+                    if len(_LAST_USED_CLAIMED) >= 1024:
+                        _LAST_USED_CLAIMED.clear()
+                    _LAST_USED_CLAIMED.add(claim_key)
+                    claimed = True
+            if claimed:
+                try:
+                    if last_used_raw is None:
+                        conn.execute(
+                            "UPDATE mobile_session_tokens SET last_used_at = ? WHERE id = ? AND last_used_at IS NULL",
+                            (now, row["id"]),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE mobile_session_tokens SET last_used_at = ? WHERE id = ? AND last_used_at = ?",
+                            (now, row["id"], last_used_raw),
+                        )
+                    conn.commit()
+                except Exception:
+                    with _LAST_USED_LOCK:
+                        _LAST_USED_CLAIMED.discard(claim_key)
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    raise
         return {"session_id": row["id"], "user_id": row["user_id"]}
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
 
 
 def login_required(fn):

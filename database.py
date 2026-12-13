@@ -3,7 +3,7 @@ import sqlite3
 import json
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 import perf
 from classifier import constrain_classification_to_config, constrain_category_to_config, infer_transaction_classification_from_history, predict_custom_type
 from transaction_dedup import ensure_plaid_transaction_aliases, reconcile_existing_cross_source_duplicates
@@ -247,6 +247,86 @@ def get_db():
     conn = sqlite3.connect(DB_FILE, timeout=30.0, factory=_InstrumentedConnection)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def get_request_db():
+    """Return the per-request SQLite connection stored on flask.g.
+
+    Callers MUST NOT close this connection; Flask's teardown_appcontext closes it.
+    """
+    from flask import g, has_app_context
+    if not has_app_context():
+        raise RuntimeError("get_request_db() requires an active Flask app context")
+    conn = getattr(g, "_db_conn", None)
+    if conn is None or getattr(g, "_db_file", None) != DB_FILE:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        conn = get_db()
+        g._db_conn = conn
+        g._db_file = DB_FILE
+    return conn
+
+
+def close_request_db(_exc=None):
+    from flask import g, has_app_context
+    if not has_app_context():
+        return
+    conn = g.pop("_db_conn", None)
+    g.pop("_db_file", None)
+    if conn is not None:
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+@contextmanager
+def read_snapshot(conn=None):
+    """Yield a SQLite connection pinned to a consistent WAL read snapshot.
+
+    Ownership rules:
+    - External `conn` is never closed or committed by this context manager.
+    - When `conn` is None inside a Flask app context, reuses `get_request_db()`.
+    - Outside a Flask app context, opens and closes a dedicated connection.
+    - Starts `BEGIN DEFERRED` when not already in a transaction and `ROLLBACK`s on exit
+      so all SELECTs inside the block share one WAL snapshot and release the read lock cleanly.
+    """
+    owns_conn = False
+    if conn is None:
+        from flask import has_app_context
+        if has_app_context():
+            conn = get_request_db()
+        else:
+            conn = get_db()
+            owns_conn = True
+
+    started_tx = False
+    try:
+        if not conn.in_transaction:
+            conn.execute("BEGIN DEFERRED")
+            started_tx = True
+        yield conn
+    finally:
+        if started_tx:
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except Exception:
+                pass
+        if owns_conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 def checkpoint_wal():
     conn = get_db()

@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 
 import cache as app_cache
 import perf
-from database import checkpoint_wal, init_db
+from database import checkpoint_wal, close_request_db, init_db
 from routes_plaid import plaid_bp
 from routes_transactions import transactions_bp
 from routes_config import config_bp
@@ -130,6 +130,11 @@ def optimize_http_response(response):
 @app.teardown_request
 def cleanup_perf_context(_exc=None):
     perf.end_request()
+
+
+@app.teardown_appcontext
+def cleanup_request_db(exc=None):
+    close_request_db(exc)
 
 
 @app.route('/')
