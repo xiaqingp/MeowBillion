@@ -1,6 +1,6 @@
-import { state } from './state.js?v=20261212b';
-import { checkDuplicateApi, createManualTransactionApi } from './api.js?v=20261212b';
-import { getRulesForCategory } from './utils.js?v=20261212b';
+import { state } from './state.js?v=20261213a';
+import { checkDuplicateApi, createManualTransactionApi } from './api.js?v=20261213a';
+import { getRulesForCategory } from './utils.js?v=20261213a';
 
 export function applyQuickTemplate(name, event) {
     if (event) event.stopPropagation();
@@ -198,7 +198,7 @@ export async function submitCreateManual(event) {
         if (res.status === "success") {
             alert("Manual transaction saved.");
             toggleCreatePanel(false);
-            const { loadData } = await import('../app.js?v=20261212b');
+            const { loadData } = await import('../app.js?v=20261213a');
             await loadData();
         } else {
             alert("Save failed: " + res.error);

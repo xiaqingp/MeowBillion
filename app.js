@@ -1,4 +1,4 @@
-﻿import { state } from './modules/state.js?v=20261212b';
+﻿import { state } from './modules/state.js?v=20261213a';
 import {
     fetchCredentialsStatus, 
     fetchTransactions, 
@@ -42,7 +42,7 @@ import {
     updateRentalPropertyRuleApi,
     deleteRentalPropertyRuleApi,
     applyRentalPropertyRulesApi
-} from './modules/api.js?v=20261212b';
+} from './modules/api.js?v=20261213a';
 import { 
     loadAccounts, 
     syncPlaidTransactions, 
@@ -50,7 +50,7 @@ import {
     linkNewBank,
     ensurePlaidLinkLoaded,
     renderAccountsList
-} from './modules/plaid-service.js?v=20261212b';
+} from './modules/plaid-service.js?v=20261213a';
 import { 
     renderCategoryConfigView, 
     addNewCategory, 
@@ -59,12 +59,12 @@ import {
     addNewSubcategory, 
     deleteSubcategory, 
     saveCategoriesConfig 
-} from './modules/config-view.js?v=20261212b';
+} from './modules/config-view.js?v=20261213a';
 import { 
     loadMergeCandidates, 
     executeManualMerge, 
     executePreciseMerge 
-} from './modules/merge-service.js?v=20261212b';
+} from './modules/merge-service.js?v=20261213a';
 import { 
     applyQuickTemplate, 
     toggleCreatePanel, 
@@ -72,7 +72,7 @@ import {
     updateCreateSplitPreview, 
     submitCreateManual, 
     onCreateCategoryChange 
-} from './modules/creator-panel.js?v=20261212b';
+} from './modules/creator-panel.js?v=20261213a';
 import { 
     renderTransactionsList, 
     updateSplitPreview, 
@@ -81,7 +81,7 @@ import {
     deleteTransaction, 
     onRowCategoryChange,
     onAssignmentChange
-} from './modules/transaction-renderer.js?v=20261212b';
+} from './modules/transaction-renderer.js?v=20261213a';
 import { 
     formatCurrency, 
     enableResizableColumns,
@@ -90,7 +90,7 @@ import {
     populateStatusMultiselectOptions,
     getMultiselectValues,
     setMultiselectValues
-} from './modules/utils.js?v=20261212b';
+} from './modules/utils.js?v=20261213a';
 
 const CHART_COLORS = Object.freeze({
     brand: "#078F8B",
@@ -432,15 +432,19 @@ function showApp(user) {
     const appContainer = document.querySelector(".app-container");
     if (authScreen) authScreen.style.display = "none";
     if (appContainer) appContainer.style.display = "flex";
+    const displayName = user?.display_name || user?.email || "MeowBillion";
     const nameEl = document.getElementById("sidebar-user-name");
-    if (nameEl) nameEl.textContent = user?.display_name || user?.email || "MeowBillion";
+    if (nameEl) nameEl.textContent = displayName;
+    const mobileNameEl = document.getElementById("mobile-more-user-name");
+    if (mobileNameEl) mobileNameEl.textContent = displayName;
+    const handleSignout = async () => {
+        await logoutApi();
+        window.location.reload();
+    };
     const signoutBtn = document.getElementById("signout-btn");
-    if (signoutBtn) {
-        signoutBtn.onclick = async () => {
-            await logoutApi();
-            window.location.reload();
-        };
-    }
+    if (signoutBtn) signoutBtn.onclick = handleSignout;
+    const mobileSignoutBtn = document.getElementById("mobile-more-signout");
+    if (mobileSignoutBtn) mobileSignoutBtn.onclick = handleSignout;
 }
 
 function showAuthScreen(auth) {
@@ -549,6 +553,93 @@ export async function loadData(options = {}) {
     }
 }
 
+const MOBILE_MORE_VIEWS = new Set([
+    "travel-analysis",
+    "rental-analysis",
+    "category-config",
+    "settings",
+]);
+
+function setMobileMoreSheetOpen(open) {
+    const sheet = document.getElementById("mobile-more-sheet");
+    const backdrop = document.getElementById("mobile-more-backdrop");
+    const moreBtn = document.getElementById("mobile-more-btn");
+    if (sheet) sheet.classList.toggle("open", Boolean(open));
+    if (backdrop) {
+        backdrop.classList.toggle("open", Boolean(open));
+        backdrop.setAttribute("aria-hidden", open ? "false" : "true");
+    }
+    if (moreBtn) moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function updateMobileFilterBadge() {
+    const badge = document.getElementById("mobile-tx-filter-count");
+    if (!badge) return;
+    let count = 0;
+    const monthEl = document.getElementById("tx-month-filter");
+    const startEl = document.getElementById("tx-start-date");
+    const endEl = document.getElementById("tx-end-date");
+    const accEl = document.getElementById("tx-account-filter");
+    const assignEl = document.getElementById("tx-assignment-filter");
+    const amountEl = document.getElementById("tx-amount-filter");
+    const subEl = document.getElementById("tx-subcategory-filter");
+    const reimbEl = document.getElementById("tx-reimbursement-filter");
+    if (monthEl && monthEl.value) count++;
+    else if ((startEl && startEl.value) || (endEl && endEl.value)) count++;
+    if (accEl && accEl.value && accEl.value !== "all") count++;
+    if (assignEl && assignEl.value && assignEl.value !== "all") count++;
+    if (amountEl && amountEl.value.trim()) count++;
+    if (subEl && subEl.value && subEl.value !== "all") count++;
+    if (reimbEl && reimbEl.value && reimbEl.value !== "all") count++;
+    const catChecks = document.querySelectorAll("#category-options-list input[type='checkbox']");
+    const catChecked = document.querySelectorAll("#category-options-list input[type='checkbox']:checked");
+    if (catChecks.length > 0 && catChecked.length > 0 && catChecked.length < catChecks.length) count++;
+    const statusChecks = document.querySelectorAll("#reviewed-options-list input[type='checkbox']");
+    const statusChecked = document.querySelectorAll("#reviewed-options-list input[type='checkbox']:checked");
+    if (statusChecks.length > 0 && statusChecked.length > 0 && statusChecked.length < statusChecks.length) count++;
+    if (count > 0) {
+        badge.textContent = String(count);
+        badge.style.display = "inline-flex";
+    } else {
+        badge.style.display = "none";
+    }
+}
+
+function setupMobileNavigation() {
+    document.querySelectorAll(".mobile-nav-btn[data-view], .mobile-more-item[data-view]").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+            const target = e.currentTarget.getAttribute("data-view");
+            if (!target) return;
+            setMobileMoreSheetOpen(false);
+            window.location.hash = target;
+        });
+    });
+
+    const moreBtn = document.getElementById("mobile-more-btn");
+    const closeBtn = document.getElementById("mobile-more-close");
+    const backdrop = document.getElementById("mobile-more-backdrop");
+    if (moreBtn) {
+        moreBtn.addEventListener("click", () => {
+            const sheet = document.getElementById("mobile-more-sheet");
+            setMobileMoreSheetOpen(!(sheet && sheet.classList.contains("open")));
+        });
+    }
+    if (closeBtn) closeBtn.addEventListener("click", () => setMobileMoreSheetOpen(false));
+    if (backdrop) backdrop.addEventListener("click", () => setMobileMoreSheetOpen(false));
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") setMobileMoreSheetOpen(false);
+    });
+
+    const filterToggle = document.getElementById("mobile-tx-filters-toggle");
+    const filterCard = document.getElementById("tx-filter-card");
+    if (filterToggle && filterCard) {
+        filterToggle.addEventListener("click", () => {
+            const expanded = filterCard.classList.toggle("mobile-filters-open");
+            filterToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+        });
+    }
+}
+
 function setupRouting(options = {}) {
     const navBtns = document.querySelectorAll(".nav-btn");
     navBtns.forEach(btn => {
@@ -558,6 +649,7 @@ function setupRouting(options = {}) {
             window.location.hash = target;
         });
     });
+    setupMobileNavigation();
 
     window.addEventListener("hashchange", () => {
         const view = window.location.hash.substring(1) || "dashboard";
@@ -572,6 +664,7 @@ function setupRouting(options = {}) {
 
 function switchView(viewName, options = {}) {
     activeViewName = viewName || "dashboard";
+    setMobileMoreSheetOpen(false);
     document.querySelectorAll(".sidebar .nav-btn").forEach(btn => {
         if (btn.getAttribute("data-view") === activeViewName) {
             btn.classList.add("active");
@@ -579,10 +672,23 @@ function switchView(viewName, options = {}) {
             btn.classList.remove("active");
         }
     });
+    document.querySelectorAll(".mobile-nav-btn[data-view]").forEach(btn => {
+        btn.classList.toggle("active", btn.getAttribute("data-view") === activeViewName);
+    });
+    document.querySelectorAll(".mobile-more-item[data-view]").forEach(btn => {
+        btn.classList.toggle("active", btn.getAttribute("data-view") === activeViewName);
+    });
+    const moreBtn = document.getElementById("mobile-more-btn");
+    if (moreBtn) {
+        moreBtn.classList.toggle("active", MOBILE_MORE_VIEWS.has(activeViewName));
+    }
 
     document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
     const activeView = document.getElementById(`view-${activeViewName}`);
     if (activeView) activeView.classList.add("active");
+    if (window.matchMedia && window.matchMedia("(max-width: 768px)").matches) {
+        window.scrollTo({ top: 0, behavior: "instant" });
+    }
 
     const headers = {
         dashboard: { t: "Overview", d: "Track net worth, allocation, and synced account activity." },
@@ -2960,6 +3066,7 @@ export async function clearAllocationOverride(accountId, event) {
 }
 
 export function triggerFilterUpdate() {
+    updateMobileFilterBadge();
     const searchInput = document.getElementById("tx-search-input");
     const monthInput = document.getElementById("tx-month-filter");
     const startDateInput = document.getElementById("tx-start-date");
