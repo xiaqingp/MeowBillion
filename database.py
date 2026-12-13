@@ -27,6 +27,18 @@ USER_SCOPED_TABLES = [
     'rental_property_match_rules',
 ]
 
+USER_VERSION_TRIGGER_TABLES = (
+    ("transactions", "ledger_version"),
+    ("accounts", "portfolio_version"),
+    ("account_balances_history", "portfolio_version"),
+    ("account_allocation_snapshots", "portfolio_version"),
+    ("allocation_history_snapshots", "portfolio_version"),
+    ("account_value_estimates", "portfolio_version"),
+    ("manual_assets", "portfolio_version"),
+    ("manual_asset_values", "portfolio_version"),
+    ("allocation_overrides", "portfolio_version"),
+)
+
 DEFAULT_ANALYSIS_RULES_CONFIG = {
     "travel": {
         "category": "Travel",
@@ -327,6 +339,118 @@ def read_snapshot(conn=None):
                 conn.close()
             except Exception:
                 pass
+
+def ensure_data_version_schema(conn):
+    """Create data version tables and SQLite triggers for financial tables.
+
+    Explicitly excludes mobile_session_tokens and sync_metadata so authentication
+    heartbeats and sync timestamps never invalidate financial caches.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_data_versions (
+            user_id TEXT PRIMARY KEY,
+            ledger_version INTEGER NOT NULL DEFAULT 0,
+            portfolio_version INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS global_data_versions (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            config_version INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO global_data_versions (id, config_version) VALUES (1, 0)"
+    )
+
+    for table, col in USER_VERSION_TRIGGER_TABLES:
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_{table}_{col}_ai
+            AFTER INSERT ON {table}
+            WHEN NEW.user_id IS NOT NULL AND NEW.user_id != ''
+            BEGIN
+                INSERT INTO user_data_versions (user_id, {col})
+                VALUES (NEW.user_id, 1)
+                ON CONFLICT(user_id) DO UPDATE SET {col} = {col} + 1;
+            END;
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_{table}_{col}_ad
+            AFTER DELETE ON {table}
+            WHEN OLD.user_id IS NOT NULL AND OLD.user_id != ''
+            BEGIN
+                INSERT INTO user_data_versions (user_id, {col})
+                VALUES (OLD.user_id, 1)
+                ON CONFLICT(user_id) DO UPDATE SET {col} = {col} + 1;
+            END;
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_{table}_{col}_au_new
+            AFTER UPDATE ON {table}
+            WHEN NEW.user_id IS NOT NULL AND NEW.user_id != ''
+            BEGIN
+                INSERT INTO user_data_versions (user_id, {col})
+                VALUES (NEW.user_id, 1)
+                ON CONFLICT(user_id) DO UPDATE SET {col} = {col} + 1;
+            END;
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_{table}_{col}_au_old
+            AFTER UPDATE ON {table}
+            WHEN OLD.user_id IS NOT NULL AND OLD.user_id != ''
+             AND (NEW.user_id IS NULL OR OLD.user_id != NEW.user_id)
+            BEGIN
+                INSERT INTO user_data_versions (user_id, {col})
+                VALUES (OLD.user_id, 1)
+                ON CONFLICT(user_id) DO UPDATE SET {col} = {col} + 1;
+            END;
+            """
+        )
+
+    for suffix, event in (("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE")):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_app_config_version_{suffix}
+            AFTER {event} ON app_config
+            BEGIN
+                INSERT INTO global_data_versions (id, config_version)
+                VALUES (1, 1)
+                ON CONFLICT(id) DO UPDATE SET config_version = config_version + 1;
+            END;
+            """
+        )
+
+
+def get_data_versions(conn, user_id):
+    """Read (ledger_version, portfolio_version, config_version) in one PK query on `conn`."""
+    row = conn.execute(
+        """
+        SELECT
+            COALESCE((SELECT ledger_version FROM user_data_versions WHERE user_id = ?), 0) AS ledger_version,
+            COALESCE((SELECT portfolio_version FROM user_data_versions WHERE user_id = ?), 0) AS portfolio_version,
+            COALESCE((SELECT config_version FROM global_data_versions WHERE id = 1), 0) AS config_version
+        """,
+        (user_id, user_id),
+    ).fetchone()
+    if row is None:
+        return (0, 0, 0)
+    return (
+        int(row["ledger_version"]),
+        int(row["portfolio_version"]),
+        int(row["config_version"]),
+    )
+
 
 def checkpoint_wal():
     conn = get_db()
@@ -812,6 +936,7 @@ def init_db():
                     (row['id'], env_client_id, env_secret, env_environment)
                 )
 
+        ensure_data_version_schema(conn)
         conn.commit()
     checkpoint_wal()
 
