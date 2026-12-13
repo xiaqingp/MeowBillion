@@ -7,16 +7,16 @@ from datetime import datetime
 from flask import Blueprint, request, jsonify
 
 import cache as app_cache
-from database import get_db
+from database import get_db, read_snapshot
 from auth import current_user_id
 from routes_config import load_analysis_rules_config_from_db, load_categories_config_from_db
 from classifier import constrain_classification_to_config, infer_transaction_classification_from_history, normalize_merchant_key
 
 transactions_bp = Blueprint('transactions', __name__)
 
-def load_canonical_categories(user_id=None):
+def load_canonical_categories(user_id=None, conn=None):
     try:
-        categories = load_categories_config_from_db(user_id=user_id).get('categories', [])
+        categories = load_categories_config_from_db(user_id=user_id, conn=conn).get('categories', [])
     except Exception:
         categories = []
     return {category.lower(): category for category in categories}
@@ -25,9 +25,9 @@ def normalize_category_name(category, canonical_categories=None):
     name = (category or '').strip() or 'Other'
     return (canonical_categories or {}).get(name.lower(), name)
 
-def get_analysis_rules(user_id=None):
+def get_analysis_rules(user_id=None, conn=None):
     try:
-        return load_analysis_rules_config_from_db(user_id=user_id)
+        return load_analysis_rules_config_from_db(user_id=user_id, conn=conn)
     except Exception:
         return {
             "travel": {"category": "Travel", "trip_source": "note", "category_source": "subtype", "year_prefix": True, "fallback_year": "Note"},
@@ -411,13 +411,10 @@ def get_transactions():
         return jsonify({"error": str(e)}), 500
 
 
-def build_reimbursement_summary_payload(user_id, use_cache=True):
-    def _compute():
-        conn = get_db()
-        try:
-            outstanding = reimbursement_summary(conn, user_id)
-        finally:
-            conn.close()
+def build_reimbursement_summary_payload(user_id, use_cache=True, conn=None):
+    def _compute(snap_conn=None):
+        with read_snapshot(snap_conn if snap_conn is not None else conn) as active_conn:
+            outstanding = reimbursement_summary(active_conn, user_id)
         return {"to_be_reimbursed": outstanding}
 
     return app_cache.get_or_set(user_id, "reimbursement_summary", _compute, use_cache=use_cache)
@@ -567,12 +564,11 @@ def transaction_filter_options():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-def _compute_monthly_analysis_payload(user_id):
-        analysis_rules = get_analysis_rules(user_id=user_id)
-        rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
-        conn = get_db()
-        try:
-            rows = conn.execute(
+def _compute_monthly_analysis_payload(user_id, conn=None):
+        with read_snapshot(conn) as active_conn:
+            analysis_rules = get_analysis_rules(user_id=user_id, conn=active_conn)
+            rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
+            rows = active_conn.execute(
                 """
                 SELECT substr(date, 1, 7) AS month,
                        SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
@@ -594,7 +590,7 @@ def _compute_monthly_analysis_payload(user_id):
                 """,
                 (rental_category, user_id, rental_category)
             ).fetchall()
-            category_rows = conn.execute(
+            category_rows = active_conn.execute(
                 """
                 SELECT substr(date, 1, 7) AS month,
                        COALESCE(type, 'Other') AS category,
@@ -611,7 +607,7 @@ def _compute_monthly_analysis_payload(user_id):
                 """,
                 (user_id, rental_category)
             ).fetchall()
-            yearly_rows = conn.execute(
+            yearly_rows = active_conn.execute(
                 """
                 SELECT substr(date, 1, 4) AS year,
                        SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
@@ -631,7 +627,7 @@ def _compute_monthly_analysis_payload(user_id):
                 """,
                 (user_id, rental_category)
             ).fetchall()
-            income_subcategory_rows = conn.execute(
+            income_subcategory_rows = active_conn.execute(
                 """
                 SELECT substr(date, 1, 7) AS month,
                        COALESCE(NULLIF(TRIM(subtype), ''), 'Uncategorized') AS subcategory,
@@ -648,8 +644,7 @@ def _compute_monthly_analysis_payload(user_id):
                 """,
                 (user_id,)
             ).fetchall()
-        finally:
-            conn.close()
+            canonical_categories = load_canonical_categories(user_id=user_id, conn=active_conn)
 
         months = []
         totals = {"income": 0.0, "expense": 0.0, "living_expense": 0.0, "net_savings": 0.0}
@@ -673,7 +668,6 @@ def _compute_monthly_analysis_payload(user_id):
             totals["living_expense"] += living
             totals["net_savings"] += net
 
-        canonical_categories = load_canonical_categories(user_id=user_id)
         category_lookup = {}
         category_totals = {}
         for r in category_rows:
@@ -814,14 +808,13 @@ def _normalize_month_prefix(raw_month):
     return datetime.now().strftime("%Y-%m")
 
 
-def build_current_month_summary_payload(user_id, month_prefix):
+def build_current_month_summary_payload(user_id, month_prefix, conn=None):
     month_prefix = _normalize_month_prefix(month_prefix)
-    def _compute():
-        analysis_rules = get_analysis_rules(user_id=user_id)
-        rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
-        conn = get_db()
-        try:
-            row = conn.execute(
+    def _compute(snap_conn=None):
+        with read_snapshot(snap_conn if snap_conn is not None else conn) as active_conn:
+            analysis_rules = get_analysis_rules(user_id=user_id, conn=active_conn)
+            rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
+            row = active_conn.execute(
                 """
                 SELECT SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
                                 THEN COALESCE(ipay, 0) ELSE 0 END) AS income,
@@ -840,8 +833,6 @@ def build_current_month_summary_payload(user_id, month_prefix):
                 """,
                 (rental_category, user_id, f"{month_prefix}-01", f"{month_prefix}-31", rental_category),
             ).fetchone()
-        finally:
-            conn.close()
         income = float((row["income"] if row else 0.0) or 0.0)
         expense = float((row["expense"] if row else 0.0) or 0.0)
         expense_ex_mortgage = float((row["expense_ex_mortgage"] if row else 0.0) or 0.0)

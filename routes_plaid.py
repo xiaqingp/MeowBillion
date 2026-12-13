@@ -17,7 +17,7 @@ from plaid.model.accounts_balance_get_request import AccountsBalanceGetRequest
 from plaid.model.link_token_transactions import LinkTokenTransactions
 
 import cache as app_cache
-from database import get_db, detect_and_apply_transfer_type
+from database import get_db, read_snapshot, detect_and_apply_transfer_type
 from auth import current_user_id
 from classifier import constrain_category_to_config, infer_transaction_classification_from_history, normalize_merchant_key, predict_custom_type, predict_transaction_classification
 from routes_config import load_categories_config_from_db
@@ -191,9 +191,11 @@ def find_pending_duplicate(cursor, tx_id, merchant, amount, direction, account_i
             return row
     return None
 
-def load_allocation_overrides(user_id=None):
+def load_allocation_overrides(user_id=None, conn=None):
     user_id = user_id or current_user_id()
-    conn = get_db()
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
     try:
         rows = conn.execute(
             "SELECT account_id, cash_pct, stock_pct, bond_pct, real_estate_pct, unclassified_pct FROM allocation_overrides WHERE user_id = ?",
@@ -212,7 +214,8 @@ def load_allocation_overrides(user_id=None):
     except Exception:
         pass
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
     return {}
 
 def save_allocation_overrides(data):
@@ -2239,10 +2242,13 @@ def get_portfolio_allocation_details():
         "institutions": result
     })
 
-def load_manual_asset_rows(user_id=None):
+def load_manual_asset_rows(user_id=None, conn=None):
     user_id = user_id or current_user_id()
     rows = []
-    with get_db() as conn:
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
+    try:
         asset_rows = conn.execute(
             """
             SELECT asset_id, name, asset_type, value, cash_pct, stock_pct, bond_pct, real_estate_pct
@@ -2252,6 +2258,9 @@ def load_manual_asset_rows(user_id=None):
             """,
             (user_id,)
         ).fetchall()
+    finally:
+        if owns_conn:
+            conn.close()
 
     for asset in asset_rows:
         percentages = normalize_percentages({
@@ -2348,10 +2357,12 @@ def manual_assets_api():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-def load_allocation_history_snapshots(user_id=None):
+def load_allocation_history_snapshots(user_id=None, conn=None):
     user_id = user_id or current_user_id()
     history = []
-    conn = get_db()
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
     try:
         rows = conn.execute(
             """
@@ -2363,7 +2374,8 @@ def load_allocation_history_snapshots(user_id=None):
             (user_id,)
         ).fetchall()
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
     for row in rows:
         group = {
             "date": row["date"],
@@ -2383,10 +2395,12 @@ def load_allocation_history_snapshots(user_id=None):
         history.append(group)
     return history
 
-def load_manual_asset_values_by_date(user_id=None):
+def load_manual_asset_values_by_date(user_id=None, conn=None):
     user_id = user_id or current_user_id()
     by_date = {}
-    conn = get_db()
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
     try:
         rows = conn.execute(
             """
@@ -2399,14 +2413,17 @@ def load_manual_asset_values_by_date(user_id=None):
             (user_id,)
         ).fetchall()
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
     for row in rows:
         by_date[row["date"]] = {"Real Estate": float(row["real_estate"] or 0.0)}
     return by_date
 
-def load_account_value_estimates(user_id=None):
+def load_account_value_estimates(user_id=None, conn=None):
     user_id = user_id or current_user_id()
-    conn = get_db()
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
     try:
         rows = conn.execute(
             """
@@ -2421,54 +2438,54 @@ def load_account_value_estimates(user_id=None):
             (user_id,)
         ).fetchall()
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
     return [dict(row) for row in rows]
 
-def build_allocation_accounts_payload(use_cache=True, user_id=None):
+def build_allocation_accounts_payload(use_cache=True, user_id=None, conn=None):
     user_id = user_id or current_user_id()
     if use_cache:
         return app_cache.get_or_set(
             user_id,
             "allocation_accounts",
-            lambda: build_allocation_accounts_payload(use_cache=False, user_id=user_id),
+            lambda: build_allocation_accounts_payload(use_cache=False, user_id=user_id, conn=conn),
             use_cache=True,
         )
 
-    overrides = load_allocation_overrides(user_id=user_id)
-
     try:
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT account_id, name, official_name, type, subtype, balance_current, balance_available, institution_name, item_id
-            FROM accounts
-            WHERE account_id != 'Legacy' AND COALESCE(active, 1) = 1 AND user_id = ?
-            """,
-            (user_id,)
-        )
-        account_rows = [dict(r) for r in cursor.fetchall()]
-        snapshot_rows = cursor.execute(
-            """
-            SELECT s.account_id, s.date, s.cash_pct, s.stock_pct, s.bond_pct,
-                   s.real_estate_pct, s.source, s.holdings_count
-            FROM account_allocation_snapshots s
-            WHERE s.user_id = ?
-            ORDER BY s.date DESC
-            """,
-            (user_id,),
-        ).fetchall()
-        legacy_estimates = cursor.execute(
-            """
-            SELECT e.account_id, e.date, e.cash_pct, e.stock_pct, e.bond_pct,
-                   e.real_estate_pct, e.source, 0 AS holdings_count
-            FROM account_value_estimates e
-            WHERE e.user_id = ?
-            ORDER BY e.date DESC
-            """,
-            (user_id,),
-        ).fetchall()
-        conn.close()
+        with read_snapshot(conn) as active_conn:
+            overrides = load_allocation_overrides(user_id=user_id, conn=active_conn)
+            cursor = active_conn.cursor()
+            cursor.execute(
+                """
+                SELECT account_id, name, official_name, type, subtype, balance_current, balance_available, institution_name, item_id
+                FROM accounts
+                WHERE account_id != 'Legacy' AND COALESCE(active, 1) = 1 AND user_id = ?
+                """,
+                (user_id,)
+            )
+            account_rows = [dict(r) for r in cursor.fetchall()]
+            snapshot_rows = cursor.execute(
+                """
+                SELECT s.account_id, s.date, s.cash_pct, s.stock_pct, s.bond_pct,
+                       s.real_estate_pct, s.source, s.holdings_count
+                FROM account_allocation_snapshots s
+                WHERE s.user_id = ?
+                ORDER BY s.date DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            legacy_estimates = cursor.execute(
+                """
+                SELECT e.account_id, e.date, e.cash_pct, e.stock_pct, e.bond_pct,
+                       e.real_estate_pct, e.source, 0 AS holdings_count
+                FROM account_value_estimates e
+                WHERE e.user_id = ?
+                ORDER BY e.date DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            manual_asset_rows = load_manual_asset_rows(user_id=user_id, conn=active_conn)
     except Exception as db_err:
         raise RuntimeError(f"Database error: {db_err}") from db_err
 
@@ -2549,7 +2566,6 @@ def build_allocation_accounts_payload(use_cache=True, user_id=None):
             "allocation_as_of": (allocation_snapshots.get(account_id) or {}).get("date"),
         })
 
-    manual_asset_rows = load_manual_asset_rows(user_id=user_id)
     for row in manual_asset_rows:
         rows.append(row)
         for key in totals:
@@ -2697,33 +2713,32 @@ def get_account_balance_history():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-def build_allocation_history_payload(user_id=None, use_cache=True):
+def build_allocation_history_payload(user_id=None, use_cache=True, conn=None):
     user_id = user_id or current_user_id()
     today_key = datetime.now().date().isoformat()
 
-    def _compute():
-        allocation_payload = build_allocation_accounts_payload(user_id=user_id)
-        pct_by_account = {
-            row["account_id"]: normalize_percentages(row.get("percentages") or {})
-            for row in allocation_payload.get("accounts", [])
-            if row.get("source") != "manual_asset"
-        }
-        manual_override_account_ids = {
-            row["account_id"]
-            for row in allocation_payload.get("accounts", [])
-            if row.get("source") == "manual_override"
-        }
-        manual_asset_totals = empty_asset_buckets()
-        for row in allocation_payload.get("accounts", []):
-            if row.get("source") != "manual_asset":
-                continue
-            for key in ASSET_BUCKETS:
-                manual_asset_totals[key] += float((row.get("categories") or {}).get(key) or 0.0)
-        manual_asset_values_by_date = load_manual_asset_values_by_date(user_id=user_id)
+    def _compute(snap_conn=None):
+        with read_snapshot(snap_conn if snap_conn is not None else conn) as active_conn:
+            allocation_payload = build_allocation_accounts_payload(user_id=user_id, conn=active_conn)
+            pct_by_account = {
+                row["account_id"]: normalize_percentages(row.get("percentages") or {})
+                for row in allocation_payload.get("accounts", [])
+                if row.get("source") != "manual_asset"
+            }
+            manual_override_account_ids = {
+                row["account_id"]
+                for row in allocation_payload.get("accounts", [])
+                if row.get("source") == "manual_override"
+            }
+            manual_asset_totals = empty_asset_buckets()
+            for row in allocation_payload.get("accounts", []):
+                if row.get("source") != "manual_asset":
+                    continue
+                for key in ASSET_BUCKETS:
+                    manual_asset_totals[key] += float((row.get("categories") or {}).get(key) or 0.0)
+            manual_asset_values_by_date = load_manual_asset_values_by_date(user_id=user_id, conn=active_conn)
 
-        conn = get_db()
-        try:
-            history_rows = conn.execute(
+            history_rows = active_conn.execute(
                 """
                 SELECT h.date, h.account_id, h.balance_current, a.type, COALESCE(a.active, 1) AS active
                 FROM account_balances_history h
@@ -2733,7 +2748,7 @@ def build_allocation_history_payload(user_id=None, use_cache=True):
                 """,
                 (user_id,)
             ).fetchall()
-            allocation_snapshot_rows = conn.execute(
+            allocation_snapshot_rows = active_conn.execute(
                 """
                 SELECT account_id, date, cash_pct, stock_pct, bond_pct, real_estate_pct
                 FROM account_allocation_snapshots
@@ -2742,8 +2757,8 @@ def build_allocation_history_payload(user_id=None, use_cache=True):
                 """,
                 (user_id,),
             ).fetchall()
-        finally:
-            conn.close()
+            history_snapshot_list = load_allocation_history_snapshots(user_id=user_id, conn=active_conn)
+            account_estimates = load_account_value_estimates(user_id=user_id, conn=active_conn)
 
         allocation_snapshots_by_account = {}
         for snapshot in allocation_snapshot_rows:
@@ -2763,7 +2778,7 @@ def build_allocation_history_payload(user_id=None, use_cache=True):
                 "Real Estate": snapshot["real_estate_pct"],
             })
 
-        by_date = {row["date"]: row for row in load_allocation_history_snapshots(user_id=user_id)}
+        by_date = {row["date"]: row for row in history_snapshot_list}
         for group in by_date.values():
             if group.get("source") in ("imported", "snapshot"):
                 group["Real Estate"] = 0.0
@@ -2819,7 +2834,7 @@ def build_allocation_history_payload(user_id=None, use_cache=True):
                 for key in ASSET_BUCKETS:
                     group[key] += balance * pct.get(key, 0.0) / 100.0
 
-        for estimate in load_account_value_estimates(user_id=user_id):
+        for estimate in account_estimates:
             date = estimate.get("date")
             account_id = estimate.get("account_id")
             if not date or (account_id, date) in actual_account_dates:
@@ -2903,8 +2918,8 @@ def _latest_item_value(candidates, cutoff):
     return max(eligible, key=lambda row: (row["date"], row["priority"]), default=None)
 
 
-def _net_worth_driver_items(user_id, selected_date, previous_date):
-    with get_db() as conn:
+def _net_worth_driver_items(user_id, selected_date, previous_date, conn=None):
+    with read_snapshot(conn) as active_conn:
         accounts = {
             row["account_id"]: {
                 "account_id": row["account_id"],
@@ -2913,7 +2928,7 @@ def _net_worth_driver_items(user_id, selected_date, previous_date):
                 "is_liability": lower_field(row["type"]) == "credit",
                 "candidates": [],
             }
-            for row in conn.execute(
+            for row in active_conn.execute(
                 """
                 SELECT account_id, name, official_name, institution_name, type
                 FROM accounts
@@ -2923,7 +2938,7 @@ def _net_worth_driver_items(user_id, selected_date, previous_date):
             ).fetchall()
         }
 
-        for row in conn.execute(
+        for row in active_conn.execute(
             """
             SELECT account_id, date, balance_current
             FROM account_balances_history
@@ -2940,7 +2955,7 @@ def _net_worth_driver_items(user_id, selected_date, previous_date):
                     "source": "plaid",
                 })
 
-        for row in conn.execute(
+        for row in active_conn.execute(
             """
             SELECT account_id, date, value
             FROM account_value_estimates
@@ -2965,12 +2980,12 @@ def _net_worth_driver_items(user_id, selected_date, previous_date):
                 "is_liability": False,
                 "candidates": [],
             }
-            for row in conn.execute(
+            for row in active_conn.execute(
                 "SELECT asset_id, name FROM manual_assets WHERE user_id = ?",
                 (user_id,),
             ).fetchall()
         }
-        for row in conn.execute(
+        for row in active_conn.execute(
             """
             SELECT asset_id, date, value
             FROM manual_asset_values

@@ -128,6 +128,31 @@ class DbSnapshotAndAuthDedupTests(unittest.TestCase):
         self.assertEqual(results, [self.user_id] * 6)
         self.assertEqual(update_count, 1, f"Expected at most 1 concurrent last_used_at UPDATE, saw {update_count}")
 
+    def test_cold_overview_endpoints_use_single_db_connection_without_leaks(self):
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["user_id"] = self.user_id
+
+        endpoints = [
+            "/api/allocation_accounts",
+            "/api/allocation_history",
+            "/api/monthly_analysis",
+            "/api/monthly_analysis?current_month_only=1&month=2026-12",
+            "/api/reimbursement_summary",
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            for ep in endpoints:
+                app_cache.clear_all()
+                with self.assertLogs("meowbillion.perf", level="INFO") as captured:
+                    res = client.get(ep)
+                self.assertEqual(res.status_code, 200, f"{ep} failed: {res.data}")
+                log_line = captured.output[-1]
+                self.assertIn("db_conn=1 ", log_line, f"{ep} opened multiple DB connections: {log_line}")
+
+        resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
+        self.assertEqual(resource_warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

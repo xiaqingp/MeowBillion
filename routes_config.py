@@ -145,8 +145,10 @@ def save_analysis_rules_config_to_db(conn, data, user_id=None):
     return normalized
 
 
-def load_analysis_rules_config_from_db(user_id=None):
-    conn = get_db()
+def load_analysis_rules_config_from_db(user_id=None, conn=None):
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
     try:
         cursor = conn.cursor()
         try:
@@ -159,11 +161,14 @@ def load_analysis_rules_config_from_db(user_id=None):
 
         return normalize_analysis_rules_config(DEFAULT_ANALYSIS_RULES_CONFIG)
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
 
 
-def load_categories_config_from_db(user_id=None):
-    conn = get_db()
+def load_categories_config_from_db(user_id=None, conn=None):
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
     try:
         cursor = conn.cursor()
         try:
@@ -176,7 +181,8 @@ def load_categories_config_from_db(user_id=None):
 
         return normalize_categories_config(DEFAULT_CATEGORIES_CONFIG)
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
 
 
 @config_bp.route('/api/config/categories', methods=['GET', 'POST'])
