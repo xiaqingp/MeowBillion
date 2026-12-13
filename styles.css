@@ -2945,6 +2945,11 @@ select:focus-visible, input:focus-visible, button:focus-visible {
         overflow: visible;
     }
 
+    .view {
+        animation: none;
+        transform: none;
+    }
+
     .card {
         padding: 14px;
         border-radius: 12px;
@@ -3236,6 +3241,7 @@ select:focus-visible, input:focus-visible, button:focus-visible {
     }
 
     .net-worth-driver-tooltip[aria-hidden="true"] {
+        visibility: hidden;
         pointer-events: none;
     }
 
