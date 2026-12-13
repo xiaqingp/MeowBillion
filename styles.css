@@ -3578,6 +3578,8 @@ select:focus-visible, input:focus-visible, button:focus-visible {
     .transaction-table tbody > tr:not(.detail-row):not(.create-form-row):not(.create-trigger-row):has(> td[colspan]) > td {
         display: block;
         width: 100%;
+        text-align: center !important;
+        padding: 36px 16px;
     }
 
     .transaction-table tbody > tr > td {
@@ -3629,7 +3631,7 @@ select:focus-visible, input:focus-visible, button:focus-visible {
         color: var(--text-secondary);
     }
 
-    .transaction-table tbody > tr:not(.detail-row):not(.create-trigger-row):not(.create-form-row) > td:nth-child(1) {
+    .transaction-table tbody > tr:not(.detail-row):not(.create-trigger-row):not(.create-form-row) > td:nth-child(1):not([colspan]) {
         grid-column: 4 / 7;
         grid-row: 2;
         text-align: right !important;
