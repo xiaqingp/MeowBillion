@@ -107,3 +107,37 @@ test('uses the longer Plaid sync deadline and never resends the POST after a tim
   await rejected;
   assert.equal(attempts, 1);
 });
+
+test('attaches non-sensitive tracing headers and increments attempt with the same request id on retry', async () => {
+  const seen: Array<{ loadId: string | null; reqId: string | null; attempt: string | null }> = [];
+  const api = createApiClient({
+    baseUrl: 'http://server',
+    getToken: async () => 'token',
+    fetchImpl: async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      seen.push({
+        loadId: headers.get('X-Dashboard-Load-Id'),
+        reqId: headers.get('X-Request-Id'),
+        attempt: headers.get('X-Request-Attempt'),
+      });
+      if (seen.length === 1) {
+        throw new TypeError('Network request failed');
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    },
+  });
+
+  const payload = await api.get<{ ok: boolean }>('/api/allocation_accounts', {
+    retry: true,
+    dashboardLoadId: 'load1234',
+  });
+
+  assert.deepEqual(payload, { ok: true });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].loadId, 'load1234');
+  assert.equal(seen[1].loadId, 'load1234');
+  assert.ok(seen[0].reqId && seen[0].reqId.length >= 6);
+  assert.equal(seen[0].reqId, seen[1].reqId);
+  assert.equal(seen[0].attempt, '1');
+  assert.equal(seen[1].attempt, '2');
+});

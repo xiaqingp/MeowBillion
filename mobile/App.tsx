@@ -31,7 +31,7 @@ import {
 } from "lucide-react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
-import { ApiError, createApiClient } from "./src/api/client";
+import { ApiError, createApiClient, createTraceId } from "./src/api/client";
 import { checkBackendConnection, RequestTimeoutError } from "./src/api/connection";
 import { plaidSyncMessage, type PlaidSyncResult } from "./src/api/plaidSync";
 import { loginMobile } from "./src/auth/login";
@@ -198,7 +198,8 @@ export default function App() {
     if (!session) return;
     const request = ++overviewRequest.current;
     const isCurrent = () => request === overviewRequest.current;
-    const read = { retry: true };
+    const dashboardLoadId = createTraceId();
+    const read = { retry: true, dashboardLoadId };
     let allocation: Allocation | undefined;
     let analysis: OverviewAnalysis | undefined;
     let unreviewedCount: number | null = null;

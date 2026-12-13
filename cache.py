@@ -8,7 +8,9 @@ Layer 3: Lightweight os.stat() fingerprint of SQLite DB + WAL files to catch
 
 import os
 import threading
+import time
 import database
+import perf
 
 _MISSING = object()
 _LOCK = threading.RLock()
@@ -48,22 +50,30 @@ def get(user_id, namespace):
         if cached_fp != fp:
             _STORE.pop((user_id, namespace), None)
             return _MISSING
+        perf.record_cache_hit()
         return value
 
 
 def get_or_set(user_id, namespace, builder, use_cache=True):
     if not use_cache or not user_id:
-        return builder()
+        t0 = time.perf_counter()
+        value = builder()
+        perf.record_cache_miss((time.perf_counter() - t0) * 1000.0)
+        return value
 
     fp_before = get_db_fingerprint()
     with _LOCK:
         entry = _STORE.get((user_id, namespace))
         if entry is not None and entry[0] == fp_before:
+            perf.record_cache_hit()
             return entry[1]
         user_gen = _USER_GENERATIONS.get(user_id, 0)
         global_gen = _GLOBAL_GENERATION
 
+    t0 = time.perf_counter()
     value = builder()
+    build_ms = (time.perf_counter() - t0) * 1000.0
+    perf.record_cache_miss(build_ms)
 
     fp_after = get_db_fingerprint()
     with _LOCK:

@@ -1,8 +1,10 @@
 import os
 import sqlite3
 import json
+import time
 import uuid
 from contextlib import closing
+import perf
 from classifier import constrain_classification_to_config, constrain_category_to_config, infer_transaction_classification_from_history, predict_custom_type
 from transaction_dedup import ensure_plaid_transaction_aliases, reconcile_existing_cross_source_duplicates
 
@@ -209,8 +211,34 @@ def migrate_rental_contexts(conn):
                 (property_id, row["transaction_id"], user_id),
             )
 
+class _InstrumentedCursor(sqlite3.Cursor):
+    def execute(self, sql, parameters=()):
+        if perf.current_request_metrics() is None:
+            return super().execute(sql, parameters)
+        t0 = time.perf_counter()
+        try:
+            return super().execute(sql, parameters)
+        finally:
+            perf.record_sql((time.perf_counter() - t0) * 1000.0)
+
+    def executemany(self, sql, seq_of_parameters):
+        if perf.current_request_metrics() is None:
+            return super().executemany(sql, seq_of_parameters)
+        t0 = time.perf_counter()
+        try:
+            return super().executemany(sql, seq_of_parameters)
+        finally:
+            perf.record_sql((time.perf_counter() - t0) * 1000.0)
+
+
+class _InstrumentedConnection(sqlite3.Connection):
+    def cursor(self, factory=_InstrumentedCursor):
+        return super().cursor(factory)
+
+
 def get_db():
-    conn = sqlite3.connect(DB_FILE, timeout=30.0)
+    perf.record_db_connection()
+    conn = sqlite3.connect(DB_FILE, timeout=30.0, factory=_InstrumentedConnection)
     conn.row_factory = sqlite3.Row
     return conn
 

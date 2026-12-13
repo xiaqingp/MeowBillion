@@ -1,12 +1,16 @@
 import gzip
+import logging
 import os
 import re
 import sqlite3
+import sys
+import time
 from flask import Flask, g, request, jsonify, send_from_directory
 from dotenv import load_dotenv
 from werkzeug.serving import WSGIRequestHandler
 
 import cache as app_cache
+import perf
 from database import checkpoint_wal, init_db
 from routes_plaid import plaid_bp
 from routes_transactions import transactions_bp
@@ -33,6 +37,7 @@ DEFAULT_DAILY_SYNC_TIME = "16:00"
 
 @app.before_request
 def require_login_for_api():
+    perf.begin_request(method=request.method, path=request.path, headers=request.headers)
     public_auth_paths = {
         "/api/auth/status",
         "/api/auth/setup",
@@ -106,14 +111,25 @@ def optimize_http_response(response):
         response.direct_passthrough = False
         body = response.get_data()
         if len(body) >= GZIP_MIN_BYTES:
+            t_gz = time.perf_counter()
             compressed = gzip.compress(body, compresslevel=6)
+            perf.record_gzip((time.perf_counter() - t_gz) * 1000.0)
             if len(compressed) < len(body):
                 response.close()
                 response.set_data(compressed)
                 response.headers["Content-Encoding"] = "gzip"
                 response.headers["Content-Length"] = str(len(compressed))
                 response.vary.add("Accept-Encoding")
+    content_length = response.calculate_content_length()
+    if content_length is not None:
+        perf.record_response_bytes(content_length)
+    perf.emit_request_log(response.status_code)
     return response
+
+
+@app.teardown_request
+def cleanup_perf_context(_exc=None):
+    perf.end_request()
 
 
 @app.route('/')
@@ -280,6 +296,13 @@ def start_scheduler():
     t.start()
 
 if __name__ == '__main__':
+    if not perf.logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        perf.logger.addHandler(handler)
+        perf.logger.setLevel(logging.INFO)
+        perf.logger.propagate = False
+
     # Initialize DB (and auto-migrate columns if necessary)
     init_db()
     
