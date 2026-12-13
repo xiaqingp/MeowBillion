@@ -3229,21 +3229,42 @@ select:focus-visible, input:focus-visible, button:focus-visible {
     }
 
     .allocation-table {
-        min-width: 560px;
+        table-layout: auto;
+        min-width: max-content;
+        width: 100%;
         font-size: 12px;
     }
 
     .allocation-account-table {
-        min-width: 780px;
+        table-layout: auto;
+        min-width: max-content;
+        width: 100%;
+    }
+
+    .allocation-account-table th,
+    .allocation-account-table td {
+        width: auto;
+        padding: 8px 10px;
+        height: auto;
+    }
+
+    .allocation-account-table th:not(:first-child),
+    .allocation-account-table td:not(:first-child) {
+        white-space: nowrap;
     }
 
     .allocation-account-table th:first-child,
-    .allocation-account-table td:first-child {
+    .allocation-account-table td:first-child:not([colspan]) {
         position: sticky;
         left: 0;
         z-index: 2;
+        width: 132px;
+        min-width: 124px;
+        max-width: 138px;
+        white-space: normal;
+        word-break: break-word;
         background-color: var(--bg-card);
-        box-shadow: 2px 0 6px rgba(23, 38, 45, 0.05);
+        box-shadow: 2px 0 6px rgba(23, 38, 45, 0.06);
     }
 
     .allocation-account-table th:first-child {
@@ -3251,18 +3272,47 @@ select:focus-visible, input:focus-visible, button:focus-visible {
         background-color: #f8fafc;
     }
 
+    .allocation-account-table .allocation-bank-row td {
+        position: static;
+        width: auto;
+        max-width: none;
+        background-color: var(--bg-main);
+        box-shadow: none;
+        padding: 8px 10px;
+    }
+
+    .allocation-account-table .allocation-bank-name,
+    .allocation-account-table .allocation-bank-total {
+        display: inline-block;
+        position: sticky;
+        left: 10px;
+    }
+
+    .allocation-account-table .allocation-bank-total {
+        margin-left: 10px;
+        color: var(--color-primary-ink);
+        font-weight: 700;
+    }
+
+    .allocation-account-table .account-balance-detail-row td {
+        position: static;
+        width: auto;
+        max-width: none;
+        box-shadow: none;
+    }
+
     .allocation-account-table th:nth-child(8),
     .allocation-account-table td:nth-child(8) {
-        width: 220px;
+        width: auto;
     }
 
     .allocation-percent-cell {
-        min-width: 216px;
+        min-width: 204px;
     }
 
     .allocation-percent-grid {
-        grid-template-columns: repeat(2, minmax(96px, 1fr));
-        min-width: 204px;
+        grid-template-columns: repeat(2, minmax(92px, 1fr));
+        min-width: 196px;
         gap: 6px;
     }
 
@@ -3287,23 +3337,38 @@ select:focus-visible, input:focus-visible, button:focus-visible {
         -webkit-overflow-scrolling: touch;
     }
 
-    .analysis-table {
-        min-width: 540px;
+    .analysis-table,
+    .monthly-category-table,
+    .travel-trip-table,
+    .travel-transaction-table,
+    .rental-property-table,
+    .rental-transaction-table,
+    .rental-summary-table {
+        table-layout: auto;
+        min-width: max-content;
+        width: 100%;
         font-size: 12px;
     }
 
     .analysis-table th,
     .analysis-table td {
         padding: 8px 10px;
+        min-width: 72px;
+        white-space: nowrap;
     }
 
     .analysis-table th:first-child,
-    .analysis-table td:first-child {
+    .analysis-table td:first-child:not([colspan]) {
         position: sticky;
         left: 0;
         z-index: 2;
+        width: 98px;
+        min-width: 86px;
+        max-width: 118px;
+        white-space: normal;
+        word-break: break-word;
         background-color: var(--bg-card);
-        box-shadow: 2px 0 6px rgba(23, 38, 45, 0.05);
+        box-shadow: 2px 0 6px rgba(23, 38, 45, 0.06);
     }
 
     .analysis-table th:first-child {
@@ -3311,13 +3376,26 @@ select:focus-visible, input:focus-visible, button:focus-visible {
         background-color: #f8fafc;
     }
 
-    .monthly-category-table {
-        min-width: 900px;
+    .travel-trip-table th:first-child,
+    .travel-trip-table td:first-child:not([colspan]),
+    .rental-property-table th:first-child,
+    .rental-property-table td:first-child:not([colspan]) {
+        width: 116px;
+        min-width: 108px;
+        max-width: 124px;
     }
 
-    .monthly-category-table th,
-    .monthly-category-table td {
-        min-width: 88px;
+    .travel-trip-table th:not(:first-child),
+    .travel-trip-table td:not(:first-child),
+    .rental-property-table th:not(:first-child),
+    .rental-property-table td:not(:first-child) {
+        min-width: 82px;
+    }
+
+    .analysis-table td[colspan] {
+        position: static;
+        max-width: none;
+        box-shadow: none;
     }
 
     .metadata-form {
@@ -3491,13 +3569,13 @@ select:focus-visible, input:focus-visible, button:focus-visible {
         box-shadow: var(--shadow-sm);
     }
 
-    /* Single-cell loading / empty state rows */
-    .transaction-table tbody > tr:has(> td[colspan]) {
+    /* Single-cell loading / empty state rows (MUST NOT match hidden detail/create rows!) */
+    .transaction-table tbody > tr:not(.detail-row):not(.create-form-row):not(.create-trigger-row):has(> td[colspan]) {
         display: block !important;
         padding: 0;
     }
 
-    .transaction-table tbody > tr:has(> td[colspan]) > td {
+    .transaction-table tbody > tr:not(.detail-row):not(.create-form-row):not(.create-trigger-row):has(> td[colspan]) > td {
         display: block;
         width: 100%;
     }

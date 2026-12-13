@@ -76,6 +76,10 @@ class MobileResponsiveWebTests(unittest.TestCase):
             ".category-config-grid {\n        grid-template-columns: minmax(0, 1fr);",
             ".settings-schedule-form {\n        grid-template-columns: minmax(0, 1fr);",
             "position: sticky;\n        left: 0;",
+            "table-layout: auto;\n        min-width: max-content;",
+            "tr:not(.detail-row):not(.create-form-row):not(.create-trigger-row):has(> td[colspan])",
+            "max-width: 124px;",
+            "max-width: 138px;",
         ):
             self.assertIn(expected, after_media)
 
