@@ -2,6 +2,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -142,6 +143,33 @@ class OverviewCacheTests(unittest.TestCase):
             conn.close()
 
         self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 165.0)
+
+    def test_external_db_edit_during_cache_build_does_not_publish_stale_value(self):
+        # Simulate external DB modification happening *between* fp_before and fp_after.
+        def racy_builder():
+            time.sleep(0.015)  # advance past coarse filesystem mtime tick
+            conn = sqlite3.connect(database.DB_FILE)
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO transactions
+                        (transaction_id, user_id, date, merchant, amount, direction, account_name, type, ipay, pending, reviewed, is_reimbursement)
+                    VALUES ('tx-race', ?, '2026-12-12', 'Race Expense', 75.0, 'outflow', 'acc-a', 'Travel', -75.0, 0, 1, 1)
+                    """,
+                    (self.user_a,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            return {"to_be_reimbursed": 120.0}  # stale snapshot computed before external write
+
+        val = app_cache.get_or_set(self.user_a, "reimbursement_summary", racy_builder)
+        self.assertEqual(val["to_be_reimbursed"], 120.0)
+        # Because fp changed during build, stale value MUST NOT be stored in cache
+        self.assertIs(app_cache.get(self.user_a, "reimbursement_summary"), app_cache._MISSING)
+        # Subsequent real endpoint read sees the fresh DB total (120 + 75 = 195)
+        self._login(self.user_a)
+        self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 195.0)
 
     def test_background_warmup_populates_caches_outside_request_context(self):
         server.warm_overview_caches([self.user_a])

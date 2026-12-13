@@ -153,12 +153,11 @@ def load_analysis_rules_config_from_db(user_id=None):
             cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(ANALYSIS_RULES_CONFIG_KEY, user_id),))
             row = cursor.fetchone()
         except sqlite3.OperationalError:
-            ensure_app_config_table(conn)
             row = None
         if row:
             return normalize_analysis_rules_config(json.loads(row['value']))
 
-        return save_analysis_rules_config_to_db(conn, DEFAULT_ANALYSIS_RULES_CONFIG, user_id=user_id)
+        return normalize_analysis_rules_config(DEFAULT_ANALYSIS_RULES_CONFIG)
     finally:
         conn.close()
 
@@ -171,12 +170,11 @@ def load_categories_config_from_db(user_id=None):
             cursor.execute("SELECT value FROM app_config WHERE key = ?", (scoped_key(CATEGORY_CONFIG_KEY, user_id),))
             row = cursor.fetchone()
         except sqlite3.OperationalError:
-            ensure_app_config_table(conn)
             row = None
         if row:
             return normalize_categories_config(json.loads(row['value']))
 
-        return save_categories_config_to_db(conn, DEFAULT_CATEGORIES_CONFIG, user_id=user_id)
+        return normalize_categories_config(DEFAULT_CATEGORIES_CONFIG)
     finally:
         conn.close()
 

@@ -98,6 +98,33 @@ class DbReadPathTests(unittest.TestCase):
         cfg = routes_config.load_categories_config_from_db(user_id=self.user_id)
         self.assertIn("categories", cfg)
 
+    def test_default_config_get_requests_are_pure_reads_without_db_writes(self):
+        with self.client.session_transaction() as sess:
+            sess["user_id"] = self.user_id
+
+        traced = []
+        original_connect = sqlite3.connect
+
+        def tracing_connect(*args, **kwargs):
+            c = original_connect(*args, **kwargs)
+            c.set_trace_callback(traced.append)
+            return c
+
+        sqlite3.connect = tracing_connect
+        try:
+            cat_res = self.client.get("/api/config/categories")
+            rules_res = self.client.get("/api/config/analysis_rules")
+        finally:
+            sqlite3.connect = original_connect
+
+        self.assertEqual(cat_res.status_code, 200)
+        self.assertEqual(rules_res.status_code, 200)
+        writes = [
+            sql for sql in traced
+            if any(kw in sql.lower() for kw in ("insert ", "update ", "delete ", "create table"))
+        ]
+        self.assertEqual(writes, [], f"GET config endpoints must not write to SQLite: {writes}")
+
     def test_mobile_token_auth_throttles_last_used_at_writes(self):
         login_res = self.client.post(
             "/api/auth/mobile/login",

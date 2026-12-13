@@ -80,6 +80,7 @@ def get_or_set(user_id, namespace, builder, use_cache=True):
         if (
             _USER_GENERATIONS.get(user_id, 0) == user_gen
             and _GLOBAL_GENERATION == global_gen
+            and fp_after == fp_before
         ):
             _STORE[(user_id, namespace)] = (fp_after, value)
     return value
