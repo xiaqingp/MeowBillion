@@ -4,10 +4,10 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 from flask import Flask, g, request, jsonify, send_from_directory
 from dotenv import load_dotenv
-from werkzeug.serving import WSGIRequestHandler
 
 import cache as app_cache
 import perf
@@ -241,15 +241,23 @@ def warm_overview_caches(user_ids=None):
             print(f" * Overview cache warmup skipped for user {user_id}: {warm_err}")
 
 
+_SCHEDULER_LOCK = threading.Lock()
+_SCHEDULER_STARTED = False
+
+
 def start_scheduler():
-    import threading
-    import time
+    global _SCHEDULER_STARTED
+    with _SCHEDULER_LOCK:
+        if _SCHEDULER_STARTED:
+            return False
+        _SCHEDULER_STARTED = True
+
     from datetime import datetime
     
     def scheduler_loop():
-        print(" * Background Auto-Sync Scheduler started.")
+        print(" * Background Auto-Sync Scheduler started.", flush=True)
         warm_overview_caches()
-        print(" * Overview cache warmup complete.")
+        print(" * Overview cache warmup complete.", flush=True)
         while True:
             try:
                 from database import get_db
@@ -269,13 +277,13 @@ def start_scheduler():
                 if not should_run:
                     time.sleep(30)
                     continue
-                print(f" * [{datetime.now().isoformat()}] Starting scheduled auto-sync ({sync_time})...")
+                print(f" * [{datetime.now().isoformat()}] Starting scheduled auto-sync ({sync_time})...", flush=True)
                 total_new = 0
                 for user_id in users:
                     try:
                         total_new += int((perform_sync(user_id=user_id) or {}).get("new_transactions_count") or 0)
                     except Exception as user_err:
-                        print(f" * [{datetime.now().isoformat()}] Auto-sync failed for user {user_id}: {user_err}")
+                        print(f" * [{datetime.now().isoformat()}] Auto-sync failed for user {user_id}: {user_err}", flush=True)
                 conn = get_db()
                 try:
                     conn.execute(
@@ -287,15 +295,17 @@ def start_scheduler():
                     conn.close()
                 checkpoint_wal()
                 warm_overview_caches(users)
-                print(f" * [{datetime.now().isoformat()}] Auto-sync complete. Synced {total_new} transactions.")
+                print(f" * [{datetime.now().isoformat()}] Auto-sync complete. Synced {total_new} transactions.", flush=True)
             except Exception as e:
-                print(f" * [{datetime.now().isoformat()}] Auto-sync failed: {e}")
+                print(f" * [{datetime.now().isoformat()}] Auto-sync failed: {e}", flush=True)
             time.sleep(30)
                 
     t = threading.Thread(target=scheduler_loop, daemon=True)
     t.start()
+    return True
 
-if __name__ == '__main__':
+
+def configure_perf_logging():
     if not perf.logger.handlers:
         handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(logging.Formatter("%(message)s"))
@@ -303,12 +313,8 @@ if __name__ == '__main__':
         perf.logger.setLevel(logging.INFO)
         perf.logger.propagate = False
 
-    # Initialize DB (and auto-migrate columns if necessary)
-    init_db()
-    
-    # Start auto-sync scheduler
-    start_scheduler()
-    
+
+def resolve_server_bind():
     port = os.environ.get('PORT')
     if not port:
         import socket
@@ -327,10 +333,34 @@ if __name__ == '__main__':
         port = int(port)
 
     host = os.environ.get('HOST', '127.0.0.1')
+    try:
+        threads = max(2, int(os.environ.get('WAITRESS_THREADS', '8')))
+    except ValueError:
+        threads = 8
+    return host, port, threads
+
+
+def run_server():
+    configure_perf_logging()
+    # Initialize DB (and auto-migrate columns if necessary)
+    init_db()
+    # Start auto-sync scheduler (and background Overview cache warmup)
+    start_scheduler()
+
+    host, port, threads = resolve_server_bind()
     display_host = '127.0.0.1' if host in ('0.0.0.0', '') else host
-    print(f" * MeowBillion listening on: http://{display_host}:{port}")
+    print(f" * MeowBillion listening on: http://{display_host}:{port}", flush=True)
     if host == '0.0.0.0':
-        print(f" * Tailscale/LAN access: http://<your-tailscale-ip>:{port}")
-    WSGIRequestHandler.protocol_version = "HTTP/1.1"
+        print(f" * Tailscale/LAN access: http://<your-tailscale-ip>:{port}", flush=True)
+
     debug_mode = os.environ.get('FLASK_DEBUG', '').strip().lower() in ('1', 'true', 'yes')
-    app.run(host=host, port=port, debug=debug_mode, use_reloader=False, threaded=True)
+    if debug_mode:
+        app.run(host=host, port=port, debug=True, use_reloader=False, threaded=True)
+    else:
+        from waitress import serve
+        print(f" * Serving with Waitress (threads={threads}, HTTP/1.1 Keep-Alive enabled)", flush=True)
+        serve(app, host=host, port=port, threads=threads)
+
+
+if __name__ == '__main__':
+    run_server()
