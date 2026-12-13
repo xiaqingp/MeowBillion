@@ -19,6 +19,8 @@ FILES = {
     'ops/systemd/meowbillion.service': ('etc/systemd/system/meowbillion.service', 0o644),
     'ops/systemd/meowbillion-backup.service': ('etc/systemd/system/meowbillion-backup.service', 0o644),
     'ops/systemd/meowbillion-backup.timer': ('etc/systemd/system/meowbillion-backup.timer', 0o644),
+    'ops/systemd/system.slice.d/meowbillion-memory.conf': ('etc/systemd/system/system.slice.d/meowbillion-memory.conf', 0o644),
+    'ops/systemd/tailscaled.service.d/meowbillion-memory.conf': ('etc/systemd/system/tailscaled.service.d/meowbillion-memory.conf', 0o644),
     'ops/meowbillion-backup': ('usr/local/bin/meowbillion-backup', 0o755),
     'ops/manage.py': ('usr/local/lib/meowbillion/manage.py', 0o755),
 }
@@ -141,7 +143,7 @@ def wait_for_backup():
 
 
 def health_check():
-    for attempt in range(20):
+    for attempt in range(120):
         try:
             with urllib.request.urlopen('http://127.0.0.1:8090/api/auth/status', timeout=2) as response:
                 if response.status == 200:

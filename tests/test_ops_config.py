@@ -65,3 +65,15 @@ class OpsConfigurationTests(unittest.TestCase):
         with patch.object(manage, 'run', side_effect=['/etc/systemd/system/meowbillion.service', '', 'yes']):
             with self.assertRaisesRegex(RuntimeError, 'daemon-reload'):
                 manage.check_loaded_units()
+
+    def test_memory_protection_units_are_managed_with_parent_slice_headroom(self):
+        repo = Path(__file__).resolve().parents[1]
+        for key in (
+            'ops/systemd/meowbillion.service',
+            'ops/systemd/system.slice.d/meowbillion-memory.conf',
+            'ops/systemd/tailscaled.service.d/meowbillion-memory.conf',
+        ):
+            self.assertIn(key, manage.FILES)
+            text = (repo / key).read_text(encoding='utf-8')
+            self.assertIn('MemoryAccounting=yes', text)
+            self.assertIn('MemoryLow=', text)
