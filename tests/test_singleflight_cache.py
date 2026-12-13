@@ -207,11 +207,15 @@ class SingleFlightAndBoundedCacheTests(unittest.TestCase):
         waiter.start()
         time.sleep(0.05)
 
-        # External DB mutation occurs while leader is mid-flight.
-        time.sleep(0.015)
+        # External financial DB mutation occurs while leader is mid-flight (triggers ledger_version++).
         conn = sqlite3.connect(database.DB_FILE)
         try:
-            conn.execute("INSERT OR REPLACE INTO sync_metadata (key, value) VALUES ('k_race', 'v1')")
+            conn.execute(
+                """
+                INSERT INTO transactions (transaction_id, user_id, date, merchant, amount, direction, type, ipay)
+                VALUES ('tx-sf-race', 'u1', '2026-12-01', 'Race', 10.0, 'outflow', 'Food', -10.0)
+                """
+            )
             conn.commit()
         finally:
             conn.close()
@@ -241,6 +245,42 @@ class SingleFlightAndBoundedCacheTests(unittest.TestCase):
         self.assertEqual(app_cache.get("u1", "k1"), 1)
         self.assertEqual(app_cache.get("u1", "k3"), 3)
         self.assertEqual(app_cache.get("u1", "k4"), 4)
+
+    def test_late_finishing_older_version_cannot_overwrite_newer_cached_version(self):
+        old_started = threading.Event()
+        old_release = threading.Event()
+
+        def slow_old(snap_conn):
+            old_started.set()
+            old_release.wait(timeout=3.0)
+            return {"snapshot": "v0"}
+
+        t_old = threading.Thread(
+            target=lambda: app_cache.get_or_set("u1", "mono_ns", slow_old, deps=("ledger",), pass_conn=True)
+        )
+        t_old.start()
+        self.assertTrue(old_started.wait(timeout=2.0))
+
+        # Bump u1 ledger_version to 1 and populate cache for v1 while v0 is still running.
+        conn = sqlite3.connect(database.DB_FILE)
+        try:
+            conn.execute(
+                """
+                INSERT INTO transactions (transaction_id, user_id, date, merchant, amount, direction, type, ipay)
+                VALUES ('tx-mono', 'u1', '2026-12-01', 'Newer', 25.0, 'outflow', 'Food', -25.0)
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        newer = app_cache.get_or_set("u1", "mono_ns", lambda _c: {"snapshot": "v1"}, deps=("ledger",), pass_conn=True)
+        self.assertEqual(newer, {"snapshot": "v1"})
+
+        # Now let the slower v0 computation finish; it MUST NOT overwrite v1 in cache!
+        old_release.set()
+        t_old.join(timeout=3.0)
+        self.assertEqual(app_cache.get("u1", "mono_ns", deps=("ledger",)), {"snapshot": "v1"})
 
 
 if __name__ == "__main__":

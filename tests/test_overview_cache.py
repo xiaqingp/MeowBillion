@@ -63,7 +63,7 @@ class OverviewCacheTests(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess["user_id"] = user_id
 
-    def test_overview_endpoints_serve_from_memory_cache_without_db_reads(self):
+    def test_overview_endpoints_serve_from_memory_cache_without_scanning_financial_tables(self):
         self._login(self.user_a)
         endpoints = [
             "/api/monthly_analysis",
@@ -76,22 +76,117 @@ class OverviewCacheTests(unittest.TestCase):
             res = self.client.get(ep)
             self.assertEqual(res.status_code, 200)
 
-        connect_calls = []
-        original_connect = sqlite3.connect
-
-        def counting_connect(*args, **kwargs):
-            connect_calls.append(args)
-            return original_connect(*args, **kwargs)
-
-        sqlite3.connect = counting_connect
-        try:
-            for ep in endpoints:
+        # Warm reads MUST hit cache (0 misses, 0 builds) and touch only version tables.
+        for ep in endpoints:
+            with self.assertLogs("meowbillion.perf", level="INFO") as captured:
                 res = self.client.get(ep)
-                self.assertEqual(res.status_code, 200)
-        finally:
-            sqlite3.connect = original_connect
+            self.assertEqual(res.status_code, 200)
+            log_line = captured.output[-1]
+            self.assertIn("cache_hit=1 ", log_line, f"{ep} missed warm cache: {log_line}")
+            self.assertIn("cache_miss=0 ", log_line, f"{ep} rebuilt on warm cache: {log_line}")
+            self.assertIn("db_conn=1 ", log_line, f"{ep} opened extra DB connections: {log_line}")
+            self.assertIn("sql_n=2 ", log_line, f"{ep} ran extra SQL beyond BEGIN + version check: {log_line}")
 
-        self.assertEqual(connect_calls, [], f"Cached Overview endpoints should not open SQLite: {connect_calls}")
+    def test_mobile_last_used_at_and_sync_metadata_do_not_invalidate_financial_caches(self):
+        # Prime caches for user_a
+        self._login(self.user_a)
+        for ep in ("/api/allocation_accounts", "/api/allocation_history", "/api/monthly_analysis", "/api/reimbursement_summary"):
+            self.assertEqual(self.client.get(ep).status_code, 200)
+
+        # Simulate mobile last_used_at update + sync_metadata update + WAL checkpoint
+        conn = database.get_db()
+        try:
+            conn.execute(
+                """
+                INSERT INTO mobile_session_tokens
+                    (id, user_id, token_hash, device_name, created_at, expires_at, last_used_at)
+                VALUES ('tok-1', ?, 'h-1', 'Phone', '2026-12-01', '2027-01-01', '2026-12-01')
+                """,
+                (self.user_a,),
+            )
+            conn.execute("UPDATE mobile_session_tokens SET last_used_at = '2026-12-13T10:00:00+00:00' WHERE id = 'tok-1'")
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_metadata (key, value) VALUES (?, ?)",
+                (f"{self.user_a}:last_sync_time", "2026-12-13 10:00:00"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        database.checkpoint_wal()
+
+        # ALL 4 financial caches MUST still hit with 0 rebuilds!
+        for ep in ("/api/allocation_accounts", "/api/allocation_history", "/api/monthly_analysis", "/api/reimbursement_summary"):
+            with self.assertLogs("meowbillion.perf", level="INFO") as captured:
+                res = self.client.get(ep)
+            self.assertEqual(res.status_code, 200)
+            log_line = captured.output[-1]
+            self.assertIn("cache_hit=1 ", log_line, f"{ep} was invalidated by non-financial write: {log_line}")
+            self.assertIn("cache_miss=0 ", log_line, f"{ep} rebuilt after non-financial write: {log_line}")
+
+    def test_domain_isolation_ledger_write_preserves_portfolio_cache_and_vice_versa(self):
+        conn = database.get_db()
+        try:
+            conn.execute("UPDATE transactions SET reviewed = 0 WHERE transaction_id = 'tx-a3'")
+            conn.commit()
+        finally:
+            conn.close()
+
+        self._login(self.user_a)
+        for ep in ("/api/allocation_accounts", "/api/monthly_analysis", "/api/reimbursement_summary"):
+            self.assertEqual(self.client.get(ep).status_code, 200)
+
+        # Mutate ledger (update transaction category) -> portfolio cache MUST stay warm!
+        self.assertEqual(
+            self.client.post(
+                "/api/update_transaction",
+                json={"transaction_id": "tx-a3", "type": "Other"},
+            ).status_code,
+            200,
+        )
+        with self.assertLogs("meowbillion.perf", level="INFO") as captured:
+            self.assertEqual(self.client.get("/api/allocation_accounts").status_code, 200)
+        self.assertIn("cache_hit=1 ", captured.output[-1])
+        self.assertIn("cache_miss=0 ", captured.output[-1])
+        # Meanwhile ledger cache MUST have invalidated and recomputed!
+        with self.assertLogs("meowbillion.perf", level="INFO") as captured:
+            self.assertEqual(self.client.get("/api/monthly_analysis").status_code, 200)
+        self.assertIn("cache_miss=1 ", captured.output[-1])
+
+        # Re-warm monthly_analysis, then mutate portfolio (manual asset) -> ledger cache MUST stay warm!
+        self.assertEqual(self.client.get("/api/monthly_analysis").status_code, 200)
+        self.assertEqual(
+            self.client.post(
+                "/api/manual_assets",
+                json={"asset_id": "home-1", "name": "Home", "value": 500000, "percentages": {"Real Estate": 100}},
+            ).status_code,
+            200,
+        )
+        with self.assertLogs("meowbillion.perf", level="INFO") as captured:
+            self.assertEqual(self.client.get("/api/monthly_analysis").status_code, 200)
+        self.assertIn("cache_hit=1 ", captured.output[-1])
+        self.assertIn("cache_miss=0 ", captured.output[-1])
+
+    def test_db_file_replacement_restore_auto_invalidates_cache(self):
+        self._login(self.user_a)
+        self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 120.0)
+
+        # Simulate atomic backup restore replacing finance.db with a new file/inode
+        restored_path = os.path.join(self.tmpdir.name, "restored.db")
+        src = sqlite3.connect(database.DB_FILE)
+        dst = sqlite3.connect(restored_path)
+        try:
+            src.backup(dst)
+            # Clear reimbursement in the restored backup WITHOUT bumping version higher than current
+            dst.execute("DELETE FROM transactions WHERE transaction_id = 'tx-a1'")
+            dst.execute("UPDATE user_data_versions SET ledger_version = 0 WHERE user_id = ?", (self.user_a,))
+            dst.commit()
+        finally:
+            dst.close()
+            src.close()
+        os.replace(restored_path, database.DB_FILE)
+
+        # Even with identical version number, new file inode MUST invalidate old cache!
+        self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 0.0)
 
     def test_mutating_api_invalidates_only_acting_user_without_recomputing_on_write(self):
         self._login(self.user_a)
@@ -114,14 +209,17 @@ class OverviewCacheTests(unittest.TestCase):
         )
         self.assertEqual(create_res.status_code, 200)
 
-        # Cache-Aside: User A's cache must be empty right after write (not recomputed synchronously)
-        self.assertIs(app_cache.get(self.user_a, "reimbursement_summary"), app_cache._MISSING)
+        # Cache-Aside: User A's ledger version bumped so old reimbursement_summary is now stale/missing
+        self.assertIs(app_cache.get(self.user_a, "reimbursement_summary", deps=("ledger",)), app_cache._MISSING)
         # User A's next read reflects updated amount
         self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 175.0)
 
-        # User B's cached value remains isolated and accurate
+        # User B's cached value remains isolated and warm (hit without rebuild)
         self._login(self.user_b)
-        self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 500.0)
+        with self.assertLogs("meowbillion.perf", level="INFO") as captured:
+            self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 500.0)
+        self.assertIn("cache_hit=1 ", captured.output[-1])
+        self.assertIn("cache_miss=0 ", captured.output[-1])
 
     def test_external_db_edit_auto_invalidates_cache_via_file_fingerprint(self):
         self._login(self.user_a)
@@ -163,10 +261,10 @@ class OverviewCacheTests(unittest.TestCase):
                 conn.close()
             return {"to_be_reimbursed": 120.0}  # stale snapshot computed before external write
 
-        val = app_cache.get_or_set(self.user_a, "reimbursement_summary", racy_builder)
+        val = app_cache.get_or_set(self.user_a, "reimbursement_summary", racy_builder, deps=("ledger",))
         self.assertEqual(val["to_be_reimbursed"], 120.0)
-        # Because fp changed during build, stale value MUST NOT be stored in cache
-        self.assertIs(app_cache.get(self.user_a, "reimbursement_summary"), app_cache._MISSING)
+        # Because ledger_version changed during build, stale value MUST NOT be stored in cache
+        self.assertIs(app_cache.get(self.user_a, "reimbursement_summary", deps=("ledger",)), app_cache._MISSING)
         # Subsequent real endpoint read sees the fresh DB total (120 + 75 = 195)
         self._login(self.user_a)
         self.assertEqual(self.client.get("/api/reimbursement_summary").get_json()["to_be_reimbursed"], 195.0)
@@ -175,23 +273,12 @@ class OverviewCacheTests(unittest.TestCase):
         server.warm_overview_caches([self.user_a])
         self._login(self.user_a)
 
-        connect_calls = []
-        original_connect = sqlite3.connect
-
-        def counting_connect(*args, **kwargs):
-            connect_calls.append(args)
-            return original_connect(*args, **kwargs)
-
-        sqlite3.connect = counting_connect
-        try:
-            self.assertEqual(self.client.get("/api/allocation_accounts").status_code, 200)
-            self.assertEqual(self.client.get("/api/allocation_history").status_code, 200)
-            self.assertEqual(self.client.get("/api/monthly_analysis").status_code, 200)
-            self.assertEqual(self.client.get("/api/reimbursement_summary").status_code, 200)
-        finally:
-            sqlite3.connect = original_connect
-
-        self.assertEqual(connect_calls, [], f"Pre-warmed endpoints should not touch SQLite: {connect_calls}")
+        for ep in ("/api/allocation_accounts", "/api/allocation_history", "/api/monthly_analysis", "/api/reimbursement_summary"):
+            with self.assertLogs("meowbillion.perf", level="INFO") as captured:
+                self.assertEqual(self.client.get(ep).status_code, 200)
+            log_line = captured.output[-1]
+            self.assertIn("cache_hit=1 ", log_line, f"Pre-warmed {ep} missed cache: {log_line}")
+            self.assertIn("cache_miss=0 ", log_line, f"Pre-warmed {ep} rebuilt: {log_line}")
 
     def test_current_month_only_monthly_analysis_matches_full_payload(self):
         # Add edge-case categories (Mortgage, Tax, Rentals, Internal Transfer, Pending)

@@ -1576,10 +1576,8 @@ def perform_sync(user_id=None):
     
     conn.commit()
     conn.close()
-    app_cache.invalidate_user(user_id)
     if succeeded_items:
         persist_current_allocation_history_snapshot(user_id, today_str)
-        app_cache.invalidate_user(user_id)
     status = summarize_sync_results(succeeded_items, failed_items)
     return {
         "status": status,
@@ -2312,8 +2310,6 @@ def manual_assets_api():
             with get_db() as conn:
                 conn.execute("DELETE FROM manual_assets WHERE asset_id = ? AND user_id = ?", (asset_id, user_id))
                 conn.commit()
-            ALLOCATION_CACHE["time"] = 0.0
-            ALLOCATION_CACHE["payload"] = None
             return jsonify({"status": "success"})
 
         name = (data.get("name") or "").strip()
@@ -2351,8 +2347,6 @@ def manual_assets_api():
                 )
             )
             conn.commit()
-        ALLOCATION_CACHE["time"] = 0.0
-        ALLOCATION_CACHE["payload"] = None
         return jsonify({"status": "success"})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -2448,8 +2442,11 @@ def build_allocation_accounts_payload(use_cache=True, user_id=None, conn=None):
         return app_cache.get_or_set(
             user_id,
             "allocation_accounts",
-            lambda: build_allocation_accounts_payload(use_cache=False, user_id=user_id, conn=conn),
+            lambda snap_conn: build_allocation_accounts_payload(use_cache=False, user_id=user_id, conn=snap_conn),
             use_cache=True,
+            deps=("portfolio",),
+            conn=conn,
+            pass_conn=True,
         )
 
     try:
@@ -2902,6 +2899,9 @@ def build_allocation_history_payload(user_id=None, use_cache=True, conn=None):
         f"allocation_history:{today_key}",
         _compute,
         use_cache=use_cache,
+        deps=("portfolio",),
+        conn=conn,
+        pass_conn=True,
     )
 
 
@@ -3049,13 +3049,13 @@ def get_net_worth_drivers():
         if selected_index is None or selected_index == 0:
             return jsonify({"error": "Net Worth snapshot or previous snapshot not found"}), 404
 
-        def _compute_drivers():
+        def _compute_drivers(snap_conn):
             selected = history[selected_index]
             previous = history[selected_index - 1]
             net_worth = float(selected.get("Net Worth") or 0.0)
             previous_net_worth = float(previous.get("Net Worth") or 0.0)
             net_worth_change = round(net_worth - previous_net_worth, 2)
-            items = _net_worth_driver_items(user_id, selected_date, previous["date"])
+            items = _net_worth_driver_items(user_id, selected_date, previous["date"], conn=snap_conn)
             explained_change = round(sum(row["contribution"] for row in items), 2)
             unattributed_change = round(net_worth_change - explained_change, 2)
             if abs(unattributed_change) < 0.01:
@@ -3099,6 +3099,8 @@ def get_net_worth_drivers():
             user_id,
             f"net_worth_drivers:{selected_date}:{datetime.now().date().isoformat()}",
             _compute_drivers,
+            deps=("portfolio",),
+            pass_conn=True,
         )
         return jsonify(payload)
     except Exception as e:
@@ -3125,8 +3127,6 @@ def allocation_overrides_api():
         refresh_result = None
         if data.get('clear'):
             refresh_result = refresh_account_allocation_snapshot(current_user_id(), account_id)
-        ALLOCATION_CACHE["time"] = 0.0
-        ALLOCATION_CACHE["payload"] = None
         return jsonify({"status": "success", "overrides": overrides, "refresh": refresh_result})
     except Exception as e:
         return jsonify({"error": str(e)}), 500

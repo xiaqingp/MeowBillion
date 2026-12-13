@@ -412,12 +412,19 @@ def get_transactions():
 
 
 def build_reimbursement_summary_payload(user_id, use_cache=True, conn=None):
-    def _compute(snap_conn=None):
-        with read_snapshot(snap_conn if snap_conn is not None else conn) as active_conn:
-            outstanding = reimbursement_summary(active_conn, user_id)
+    def _compute(snap_conn):
+        outstanding = reimbursement_summary(snap_conn, user_id)
         return {"to_be_reimbursed": outstanding}
 
-    return app_cache.get_or_set(user_id, "reimbursement_summary", _compute, use_cache=use_cache)
+    return app_cache.get_or_set(
+        user_id,
+        "reimbursement_summary",
+        _compute,
+        use_cache=use_cache,
+        deps=("ledger",),
+        conn=conn,
+        pass_conn=True,
+    )
 
 
 @transactions_bp.route('/api/reimbursement_summary', methods=['GET'])
@@ -780,12 +787,15 @@ def _compute_monthly_analysis_payload(user_id, conn=None):
         }
 
 
-def build_monthly_analysis_payload(user_id, use_cache=True):
+def build_monthly_analysis_payload(user_id, use_cache=True, conn=None):
     return app_cache.get_or_set(
         user_id,
         "monthly_analysis",
-        lambda: _compute_monthly_analysis_payload(user_id),
+        lambda snap_conn: _compute_monthly_analysis_payload(user_id, conn=snap_conn),
         use_cache=use_cache,
+        deps=("ledger", "config"),
+        conn=conn,
+        pass_conn=True,
     )
 
 
@@ -810,29 +820,28 @@ def _normalize_month_prefix(raw_month):
 
 def build_current_month_summary_payload(user_id, month_prefix, conn=None):
     month_prefix = _normalize_month_prefix(month_prefix)
-    def _compute(snap_conn=None):
-        with read_snapshot(snap_conn if snap_conn is not None else conn) as active_conn:
-            analysis_rules = get_analysis_rules(user_id=user_id, conn=active_conn)
-            rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
-            row = active_conn.execute(
-                """
-                SELECT SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
-                                THEN COALESCE(ipay, 0) ELSE 0 END) AS income,
-                       SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
-                                THEN 0 ELSE -COALESCE(ipay, 0) END) AS expense,
-                       SUM(CASE WHEN lower(COALESCE(type, '')) NOT IN ('income', 'mortgage')
-                                THEN -COALESCE(ipay, 0) ELSE 0 END) AS expense_ex_mortgage,
-                       SUM(CASE WHEN lower(COALESCE(type, '')) NOT IN ('income', 'mortgage', 'tax', 'internal transfer', ?)
-                                THEN -COALESCE(ipay, 0) ELSE 0 END) AS living_expense
-                FROM transactions
-                WHERE user_id = ?
-                  AND date >= ? AND date <= ?
-                  AND COALESCE(pending, 0) = 0
-                  AND COALESCE(is_reimbursement, 0) = 0
-                  AND lower(COALESCE(type, '')) NOT IN ('internal transfer', ?)
-                """,
-                (rental_category, user_id, f"{month_prefix}-01", f"{month_prefix}-31", rental_category),
-            ).fetchone()
+    def _compute(snap_conn):
+        analysis_rules = get_analysis_rules(user_id=user_id, conn=snap_conn)
+        rental_category = configured_category_key(analysis_rules, "rentals", "Rentals")
+        row = snap_conn.execute(
+            """
+            SELECT SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
+                            THEN COALESCE(ipay, 0) ELSE 0 END) AS income,
+                   SUM(CASE WHEN lower(COALESCE(type, '')) = 'income'
+                            THEN 0 ELSE -COALESCE(ipay, 0) END) AS expense,
+                   SUM(CASE WHEN lower(COALESCE(type, '')) NOT IN ('income', 'mortgage')
+                            THEN -COALESCE(ipay, 0) ELSE 0 END) AS expense_ex_mortgage,
+                   SUM(CASE WHEN lower(COALESCE(type, '')) NOT IN ('income', 'mortgage', 'tax', 'internal transfer', ?)
+                            THEN -COALESCE(ipay, 0) ELSE 0 END) AS living_expense
+            FROM transactions
+            WHERE user_id = ?
+              AND date >= ? AND date <= ?
+              AND COALESCE(pending, 0) = 0
+              AND COALESCE(is_reimbursement, 0) = 0
+              AND lower(COALESCE(type, '')) NOT IN ('internal transfer', ?)
+            """,
+            (rental_category, user_id, f"{month_prefix}-01", f"{month_prefix}-31", rental_category),
+        ).fetchone()
         income = float((row["income"] if row else 0.0) or 0.0)
         expense = float((row["expense"] if row else 0.0) or 0.0)
         expense_ex_mortgage = float((row["expense_ex_mortgage"] if row else 0.0) or 0.0)
@@ -849,7 +858,14 @@ def build_current_month_summary_payload(user_id, month_prefix, conn=None):
         }
         return {"months": [month_row], "recent_months": [month_row], "summary_only": True}
 
-    return app_cache.get_or_set(user_id, f"monthly_summary:{month_prefix}", _compute)
+    return app_cache.get_or_set(
+        user_id,
+        f"monthly_summary:{month_prefix}",
+        _compute,
+        deps=("ledger", "config"),
+        conn=conn,
+        pass_conn=True,
+    )
 
 
 @transactions_bp.route('/api/monthly_analysis', methods=['GET'])
@@ -858,7 +874,7 @@ def monthly_analysis():
         user_id = current_user_id()
         if str(request.args.get("current_month_only", "")).strip().lower() in ("1", "true", "yes"):
             month_prefix = _normalize_month_prefix(request.args.get("month"))
-            cached_full = app_cache.get(user_id, "monthly_analysis")
+            cached_full = app_cache.get(user_id, "monthly_analysis", deps=("ledger", "config"))
             if cached_full is not app_cache._MISSING:
                 matched = [row for row in cached_full.get("months", []) if row.get("month") == month_prefix]
                 rows = matched if matched else [_empty_month_summary_row(month_prefix)]

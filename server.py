@@ -71,28 +71,9 @@ GZIP_MIN_BYTES = 512
 STATIC_CACHE_EXTENSIONS = (".js", ".css", ".svg", ".png", ".ico", ".woff2")
 
 
-NON_DATA_MUTATION_PATHS = frozenset({
-    "/api/auth/login",
-    "/api/auth/mobile/login",
-    "/api/auth/logout",
-    "/api/auth/mobile/logout",
-    "/api/create_link_token",
-})
-
-
 @app.after_request
 def optimize_http_response(response):
     path = request.path or ""
-    if (
-        path.startswith("/api/")
-        and request.method in ("POST", "PUT", "PATCH", "DELETE")
-        and 200 <= response.status_code < 300
-        and path not in NON_DATA_MUTATION_PATHS
-    ):
-        from auth import current_user_id
-        user_id = current_user_id()
-        if user_id:
-            app_cache.invalidate_user(user_id)
     if not path.startswith("/api/"):
         if path in ("/", "/index.html"):
             response.headers["Cache-Control"] = "no-cache"
