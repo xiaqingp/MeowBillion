@@ -76,4 +76,7 @@ class OpsConfigurationTests(unittest.TestCase):
             self.assertIn(key, manage.FILES)
             text = (repo / key).read_text(encoding='utf-8')
             self.assertIn('MemoryAccounting=yes', text)
+            self.assertIn('MemoryMin=', text)
             self.assertIn('MemoryLow=', text)
+            if not key.endswith('system.slice.d/meowbillion-memory.conf'):
+                self.assertIn('MemorySwapMax=0', text)

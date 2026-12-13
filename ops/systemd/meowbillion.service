@@ -12,7 +12,9 @@ Environment=PORT=8090
 ExecStartPre=/usr/bin/python3 /usr/local/lib/meowbillion/manage.py check
 ExecStart=/home/xiaqingp/MeowBillion/.venv/bin/python3 /home/xiaqingp/MeowBillion/server.py
 MemoryAccounting=yes
+MemoryMin=80M
 MemoryLow=96M
+MemorySwapMax=0
 OOMScoreAdjust=-500
 Restart=always
 RestartSec=5
